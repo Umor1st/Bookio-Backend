@@ -9,6 +9,7 @@ import java.time.Clock
 import kotlin.system.exitProcess
 import kotlinx.serialization.json.Json
 import ru.bookio.application.auth.AuthService
+import ru.bookio.application.books.BookService
 import ru.bookio.application.students.StudentService
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.*
@@ -19,12 +20,14 @@ fun Application.configureServer(
     limiter: AuthRateLimiter = AuthRateLimiter(Clock.systemUTC()),
     trustedProxyAddress: String? = null,
     students: StudentService? = null,
+    books: BookService? = null,
 ) {
     install(ContentNegotiation) { json(Json { explicitNulls = true; encodeDefaults = true }) }
     installApiErrors()
     healthRoutes()
     authRoutes(auth, limiter, trustedProxyAddress)
     if (students != null) studentRoutes(auth, students)
+    if (books != null) bookRoutes(auth, books)
 }
 fun main(args: Array<String>) {
     val env = System.getenv()
@@ -45,8 +48,9 @@ private fun startServer(config: AppConfig) {
         val clock = Clock.systemUTC()
         val auth = AuthService(repository, BCryptPasswordHasher(), SecureTokens(), clock)
         val students = StudentService(repository, clock)
+        val books = BookService(PostgresBookRepository(connection.database), clock)
         embeddedServer(Netty, port = config.port, host = "0.0.0.0") {
-            configureServer(auth, trustedProxyAddress = config.authTrustedProxyAddress, students = students)
+            configureServer(auth, trustedProxyAddress = config.authTrustedProxyAddress, students = students, books = books)
         }.start(wait = true)
     }
 }
