@@ -1,5 +1,6 @@
 package ru.bookio.infrastructure.database
 
+import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
 import kotlin.uuid.toJavaUuid
@@ -14,6 +15,7 @@ import ru.bookio.domain.error.*
 import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.AuthRepository
 import ru.bookio.domain.repository.LibrarianRepository
+import ru.bookio.domain.repository.StudentRepository
 
 private object Users : Table("users") {
     val id = uuid("id"); val login = varchar("login", 32); val passwordHash = varchar("password_hash", 60)
@@ -26,7 +28,7 @@ private object Sessions : Table("sessions") {
     val id = uuid("id"); val userId = uuid("user_id"); val hash = varchar("token_hash", 64)
     val createdAt = timestamp("created_at"); val expiresAt = timestamp("expires_at"); val revokedAt = timestamp("revoked_at").nullable()
 }
-class PostgresAuthRepository(private val database: Database) : AuthRepository, LibrarianRepository {
+class PostgresAuthRepository(private val database: Database) : AuthRepository, LibrarianRepository, StudentRepository {
     override fun <T> transaction(block: () -> T): T = try {
         transaction(database) { block() }
     } catch (e: Exception) {
@@ -43,6 +45,52 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
         if (lock) query.forUpdate()
         return query.singleOrNull()?.let(::row)
     }
+
+    private fun studentRow(row: ResultRow) = Student(
+        id = row[Users.id].toJavaUuid(),
+        login = row[Users.login],
+        lastName = row[Users.lastName],
+        firstName = row[Users.firstName],
+        middleName = row[Users.middleName],
+        grade = checkNotNull(row[Users.grade]).toInt(),
+        classLetter = checkNotNull(row[Users.classLetter]),
+        status = AccountStatus.valueOf(row[Users.status]),
+        hasOverdue = false,
+    )
+
+    private fun students() = Users.select(
+        Users.id, Users.login, Users.lastName, Users.firstName, Users.middleName,
+        Users.grade, Users.classLetter, Users.status,
+    ).where { Users.role eq Role.STUDENT.name }
+
+    override fun listStudents(status: AccountStatus?, limit: Int, offset: Int): StudentPage =
+        transaction(db = database, transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
+            val query = students()
+            if (status != null) query.andWhere { Users.status eq status.name }
+            val total = query.count()
+            val items = query.orderBy(
+                Users.grade to SortOrder.ASC,
+                Users.classLetter.lowerCase() to SortOrder.ASC,
+                Users.lastName.lowerCase() to SortOrder.ASC,
+                Users.firstName.lowerCase() to SortOrder.ASC,
+                Users.id to SortOrder.ASC,
+            ).limit(limit).offset(offset.toLong()).map(::studentRow)
+            StudentPage(items, total, limit, offset)
+        }
+
+    override fun findStudentForUpdate(id: UUID): Student? = students()
+        .andWhere { Users.id eq id.toKotlinUuid() }
+        .forUpdate()
+        .singleOrNull()?.let(::studentRow)
+
+    override fun updateStudentStatus(id: UUID, status: AccountStatus, now: Instant) {
+        val updated = Users.update({ (Users.id eq id.toKotlinUuid()) and (Users.role eq Role.STUDENT.name) }) {
+            it[Users.status] = status.name
+            it[updatedAt] = now
+        }
+        check(updated == 1)
+    }
+
     override fun librarianExists(): Boolean = !Users.select(Users.id)
         .where { Users.role eq Role.LIBRARIAN.name }
         .limit(1)

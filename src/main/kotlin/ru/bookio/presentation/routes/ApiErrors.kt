@@ -1,0 +1,54 @@
+package ru.bookio.presentation.routes
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.*
+import io.ktor.server.plugins.*
+import io.ktor.server.plugins.statuspages.*
+import io.ktor.server.response.respond
+import kotlinx.coroutines.CancellationException
+import ru.bookio.domain.error.*
+import ru.bookio.presentation.dto.ErrorBody
+import ru.bookio.presentation.dto.ErrorResponse
+
+internal fun Application.installApiErrors() {
+    install(StatusPages) {
+        exception<AuthError> { call, error ->
+            val (status, message) = when (error.code) {
+                AuthErrorCode.RATE_LIMITED -> HttpStatusCode.TooManyRequests to "Too many requests. Try again later."
+                AuthErrorCode.INVALID_DATA -> HttpStatusCode.BadRequest to "Invalid request data."
+                AuthErrorCode.INVALID_CREDENTIALS -> HttpStatusCode.Unauthorized to "Incorrect login or password."
+                AuthErrorCode.INVALID_SESSION -> HttpStatusCode.Unauthorized to "Session is missing or invalid. Sign in again."
+                AuthErrorCode.LOGIN_ALREADY_EXISTS -> HttpStatusCode.Conflict to "This login is already in use."
+                AuthErrorCode.FORBIDDEN -> HttpStatusCode.Forbidden to "This role cannot perform the operation."
+                AuthErrorCode.ACCOUNT_NOT_APPROVED -> HttpStatusCode.Forbidden to "This operation requires an active account."
+            }
+            call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
+        }
+        exception<StudentError> { call, error ->
+            val (status, message) = when (error.code) {
+                StudentErrorCode.STUDENT_NOT_FOUND -> HttpStatusCode.NotFound to "Student not found."
+                StudentErrorCode.INVALID_ACCOUNT_STATE -> HttpStatusCode.Conflict to "The registration decision cannot be changed."
+            }
+            call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
+        }
+        exception<BadRequestException> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse(ErrorBody("INVALID_DATA", "Invalid request data.")))
+        }
+        exception<UnsupportedMediaTypeException> { call, _ ->
+            call.respond(
+                HttpStatusCode.UnsupportedMediaType,
+                ErrorResponse(ErrorBody("UNSUPPORTED_MEDIA_TYPE", "Unsupported request content type.")),
+            )
+        }
+        exception<CancellationException> { _, error -> throw error }
+        exception<Exception> { call, error ->
+            this@installApiErrors.log.error(
+                "Unhandled request failure (type={}, causeType={}, location={})",
+                error.javaClass.name,
+                error.cause?.javaClass?.name,
+                error.stackTrace.firstOrNull(),
+            )
+            call.respond(HttpStatusCode.InternalServerError, ErrorResponse(ErrorBody("INTERNAL_ERROR", "Internal server error")))
+        }
+    }
+}
