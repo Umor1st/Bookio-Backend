@@ -1,0 +1,266 @@
+package ru.bookio
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.server.testing.testApplication
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.UUID
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import kotlin.test.*
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.testcontainers.postgresql.PostgreSQLContainer
+import ru.bookio.application.auth.AuthService
+import ru.bookio.application.auth.CreateLibrarian
+import ru.bookio.application.auth.CreateLibrarianResult
+import ru.bookio.application.books.BookService
+import ru.bookio.application.students.StudentApprovalDecision
+import ru.bookio.application.students.StudentService
+import ru.bookio.bootstrap.configureServer
+import ru.bookio.domain.model.Registration
+import ru.bookio.infrastructure.database.*
+import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import ru.bookio.infrastructure.security.SecureTokens
+
+class BookCatalogPostgresTest {
+    private val clock = Clock.fixed(Instant.parse("2026-01-01T12:00:00Z"), ZoneOffset.UTC)
+    private val books = "/api/v1/books"
+    private val genres = "/api/v1/genres"
+
+    @Test
+    fun catalogContract() = withCatalog { db, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val student = auth.register(registration("student"))
+        val pending = auth.register(registration("pending"))
+        val rejected = auth.register(registration("rejected"))
+        students.decide(student.user.id, StudentApprovalDecision.APPROVE)
+        students.decide(rejected.user.id, StudentApprovalDecision.REJECT)
+
+        testApplication {
+            application { configureServer(auth, books = BookService(PostgresBookRepository(db.database), clock)) }
+            for (path in listOf(books, "$books/${UUID.randomUUID()}", genres)) {
+                client.get(path).error(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+                for (token in listOf(pending.token, rejected.token)) {
+                    client.read(path, token).error(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+                }
+            }
+            val first = client.create(librarian, bookInput()).json(HttpStatusCode.Created)
+            val id = first.text("id")
+            val path = "$books/$id"
+            assertEquals("100%_ книга", first.text("title"))
+            assertEquals(listOf("Анна Смирнова", "Борис Петров"), first.strings("authors"))
+            assertEquals(listOf("Детектив", "Фантастика"), first.strings("genres"))
+            assertEquals("9780306406157", first.text("isbn"))
+            assertEquals("Серия", first.text("series"))
+            assertEquals("Книжный дом", first.text("publisher"))
+            assertEquals(2020, first.int("publicationYear"))
+            assertEquals(4, first.int("availableCopies"))
+            for (field in listOf("reservedCopies", "borrowedCopies", "reviewCount")) assertEquals(0, first.int(field))
+            for (field in listOf("coverUrl", "averageRating", "archivedAt", "myReview")) assertEquals(JsonNull, first[field])
+            for (field in listOf("isFavorite", "canReview")) assertEquals(false, first.getValue(field).jsonPrimitive.boolean)
+            assertEquals(clock.instant().toString(), first.text("createdAt"))
+            assertEquals(first, client.read(path, student.token).json(HttpStatusCode.OK))
+
+            val other = client.create(librarian, bookInput(
+                title = "Ещё книга", genres = """[" фантастика "]""", isbn = "0-8044-2957-x",
+            )).json(HttpStatusCode.Created)
+            val otherId = other.text("id")
+            assertEquals("9780804429573", other.text("isbn"))
+            assertEquals(listOf("Фантастика"), other.strings("genres"))
+            val outside = client.create(librarian, bookInput(
+                title = "Третья книга", genres = """["Приключения"]""", isbn = "", publisher = "Другое издательство",
+            )).json(HttpStatusCode.Created)
+            assertEquals(JsonNull, outside["isbn"])
+
+            fun ids(list: JsonObject) = list.items().map { it.text("id") }
+            for (term in listOf(" смирНОВА ", " ПЕТРОВ ", "%_", " кНиГа ")) {
+                val matches = client.get(books) {
+                    bearerAuth(student.token)
+                    parameter("search", term)
+                }.json(HttpStatusCode.OK)
+                assertTrue(id in ids(matches), term)
+                if (term == "%_") assertEquals(listOf(id), ids(matches))
+            }
+            val filters = client.get(books) {
+                bearerAuth(student.token)
+                parameter("author", " БОРИС ПЕТРОВ ")
+                parameter("publisher", " кНИЖНЫЙ дОМ ")
+                parameter("year", 2020)
+                parameter("search", "смирнова")
+            }.json(HttpStatusCode.OK)
+            assertEquals(setOf(id, otherId), ids(filters).toSet())
+            val partialAuthor = client.get(books) {
+                bearerAuth(student.token)
+                parameter("author", "Петров")
+            }.json(HttpStatusCode.OK)
+            assertEquals(0, partialAuthor.int("total"))
+            assertEquals(0, client.read("$books?year=2021", student.token).json(HttpStatusCode.OK).int("total"))
+
+            val byName = client.read(genres, student.token).json(HttpStatusCode.OK).items()
+            assertEquals(listOf("Детектив", "Приключения", "Фантастика"), byName.map { it.text("name") })
+            val genrePage = client.read("$genres?limit=1&offset=1", student.token).json(HttpStatusCode.OK)
+            assertEquals(3, genrePage.int("total"))
+            assertEquals("Приключения", genrePage.items().single().text("name"))
+            val detective = byName.first().text("id")
+            val fantasy = byName.last().text("id")
+            val filtersUrl = "$books?genreId=$detective&genreId=$fantasy&genreId=${UUID.randomUUID()}&limit=1"
+            val sorted = listOf(id, otherId).sorted()
+            // Give the larger UUID a newer date to distinguish default and rating sort.
+            transaction(db.database) {
+                exec("UPDATE books SET created_at = created_at + interval '1 second' WHERE id = '${sorted.last()}'")
+            }
+            val page = client.read(filtersUrl, student.token).json(HttpStatusCode.OK)
+            assertEquals(2, page.int("total"))
+            assertEquals(1, page.int("limit"))
+            assertEquals(0, page.int("offset"))
+            assertEquals(listOf(sorted.last()), ids(page))
+            assertEquals(listOf(sorted.first()), ids(client.read("$filtersUrl&offset=1", student.token).json(HttpStatusCode.OK)))
+            for (sort in listOf("rating_asc", "rating_desc")) {
+                val rated = client.read("$filtersUrl&sort=$sort", student.token).json(HttpStatusCode.OK)
+                assertEquals(listOf(sorted.first()), ids(rated))
+            }
+
+            assertIsbnConflict(client.create(librarian, bookInput(isbn = "978-0-306-40615-7")), id, archived = false)
+            assertIsbnConflict(client.edit("$books/$otherId", librarian, """{"isbn":"0-306-40615-2"}"""), id, archived = false)
+            client.create(librarian, bookInput(isbn = "0-306-40615-3")).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            client.create(librarian, bookInput(isbn = "9780306406158")).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            for (invalid in listOf("{}", "[]", """{"title":null}""", """{"unknown":1}""", """{"totalCopies":"4"}""", """{"authors":[null]}""")) {
+                client.edit(path, librarian, invalid).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            }
+            client.edit(path, librarian, "{}", ContentType.Text.Plain)
+                .error(HttpStatusCode.UnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+            client.edit("$books/${UUID.randomUUID()}", librarian, """{"publicationYear":0}""")
+                .error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            for (query in listOf("limit=0", "offset=-1", "archived=yes", "year=2101", "genreId=1-1-1-1-1", "limit=1&limit=2", "sort=other")) {
+                client.read("$books?$query", student.token).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            }
+            client.read("$books/1-1-1-1-1", student.token).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+
+            val edited = client.edit(path, librarian, """{"title":" Новое имя ","series":null,"description":"   ","isbn":"978-0-306-40615-7"}""")
+                .json(HttpStatusCode.OK)
+            assertEquals("Новое имя", edited.text("title"))
+            assertEquals(JsonNull, edited["series"])
+            assertEquals(JsonNull, edited["description"])
+            assertEquals(first["isbn"], edited["isbn"])
+            for (field in listOf("authors", "genres", "publisher", "publicationYear", "totalCopies")) {
+                assertEquals(first[field], edited[field], field)
+            }
+            val replaced = client.edit("$books/$otherId", librarian, """{"authors":[" Новый автор "],"genres":[" детектив "],"isbn":null}""")
+                .json(HttpStatusCode.OK)
+            assertEquals(listOf("Новый автор"), replaced.strings("authors"))
+            assertEquals(listOf("Детектив"), replaced.strings("genres"))
+            assertEquals(JsonNull, replaced["isbn"])
+
+            client.create(student.token, bookInput()).error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.edit(path, student.token, """{"title":"Forbidden"}""").error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.delete(path) { bearerAuth(student.token) }.error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.post("$path/restore") { bearerAuth(student.token) }.error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            repeat(2) { assertEquals(HttpStatusCode.NoContent, client.delete(path) { bearerAuth(librarian) }.status) }
+            client.read("$books?archived=true", student.token).error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.read(path, student.token).error(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+            assertFalse(id in ids(client.read(books, student.token).json(HttpStatusCode.OK)))
+            client.edit(path, librarian, """{"title":"Archived"}""").error(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+            assertEquals(listOf(id), ids(client.read("$books?archived=true", librarian).json(HttpStatusCode.OK)))
+            assertEquals(listOf("Детектив", "Приключения"), client.read(genres, student.token).json(HttpStatusCode.OK).items().map { it.text("name") })
+            val archived = client.read(path, librarian).json(HttpStatusCode.OK)
+            assertNotEquals(JsonNull, archived["archivedAt"])
+            assertEquals(false, archived.getValue("acceptingReservations").jsonPrimitive.boolean)
+            assertIsbnConflict(client.create(librarian, bookInput()), id, archived = true)
+            val restored = client.post("$path/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK)
+            assertEquals(id, restored.text("id"))
+            assertEquals(archived["isbn"], restored["isbn"])
+            assertEquals(JsonNull, restored["archivedAt"])
+            assertEquals(false, restored.getValue("acceptingReservations").jsonPrimitive.boolean)
+            assertEquals(restored, client.post("$path/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK))
+            assertEquals(restored, client.read(path, student.token).json(HttpStatusCode.OK))
+        }
+    }
+
+    @Test
+    fun equivalentIsbnsCannotBeCreatedConcurrently() = withCatalog { db, auth, _ ->
+        val librarian = auth.login("librarian", "password").token
+        testApplication {
+            application { configureServer(auth, books = BookService(PostgresBookRepository(db.database), clock)) }
+            val results = coroutineScope {
+                listOf("0-306-40615-2", "9780306406157").map { isbn ->
+                    async { client.create(librarian, bookInput(isbn = isbn)) }
+                }.awaitAll()
+            }
+            val created = results.single { it.status == HttpStatusCode.Created }.json(HttpStatusCode.Created)
+            assertIsbnConflict(results.single { it.status != HttpStatusCode.Created }, created.text("id"), archived = false)
+            assertEquals(1, client.read(books, librarian).json(HttpStatusCode.OK).int("total"))
+        }
+    }
+
+    private fun withCatalog(block: suspend (DatabaseConnection, AuthService, StudentService) -> Unit) = runBlocking {
+        PostgreSQLContainer("postgres:17").use { postgres ->
+            postgres.start()
+            val config = DatabaseConfig(postgres.host, postgres.firstMappedPort, postgres.databaseName, postgres.username, postgres.password)
+            DatabaseConnection.open(config).use { db ->
+                val repo = PostgresAuthRepository(db.database)
+                val passwords = BCryptPasswordHasher()
+                val created = CreateLibrarian(repo, passwords, clock).execute("librarian", "Library", "User", null, "password")
+                assertEquals(CreateLibrarianResult.CREATED, created)
+                block(db, AuthService(repo, passwords, SecureTokens(), clock), StudentService(repo, clock))
+            }
+        }
+    }
+
+    private fun registration(login: String) = Registration(login, "password", "Иванов", "Иван", null, 5, "А")
+
+    private fun bookInput(
+        title: String = " 100%_ книга ",
+        genres: String = """[" Фантастика ","Детектив","фантастика"]""",
+        isbn: String = " 0-306-40615-2 ",
+        publisher: String = " Книжный дом ",
+    ) = """
+        {"title":"$title","authors":[" Анна Смирнова ","Борис Петров","АННА СМИРНОВА"],"genres":$genres,
+        "publisher":"$publisher","publicationYear":2020,"totalCopies":4,"acceptingReservations":true,
+        "series":" Серия ","description":" Аннотация ","isbn":"$isbn"}
+    """.trimIndent()
+
+    private suspend fun HttpClient.create(token: String, body: String) = post(books) {
+        bearerAuth(token)
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private suspend fun HttpClient.edit(path: String, token: String, body: String, type: ContentType = ContentType.Application.Json) =
+        patch(path) {
+            bearerAuth(token)
+            contentType(type)
+            setBody(body)
+        }
+
+    private suspend fun HttpClient.read(path: String, token: String) = get(path) { bearerAuth(token) }
+
+    private suspend fun HttpResponse.json(expectedStatus: HttpStatusCode): JsonObject {
+        val body = bodyAsText()
+        assertEquals(expectedStatus, status, body)
+        return Json.parseToJsonElement(body).jsonObject
+    }
+
+    private suspend fun HttpResponse.error(status: HttpStatusCode, code: String): JsonObject {
+        val error = json(status).getValue("error").jsonObject
+        assertEquals(code, error.text("code"))
+        return error.getValue("details").jsonObject
+    }
+
+    private suspend fun assertIsbnConflict(response: HttpResponse, id: String, archived: Boolean) {
+        val details = response.error(HttpStatusCode.Conflict, "ISBN_ALREADY_EXISTS")
+        assertEquals(JsonPrimitive(id), details["bookId"])
+        assertEquals(JsonPrimitive(archived), details["archived"])
+    }
+
+    private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+    private fun JsonObject.int(key: String) = getValue(key).jsonPrimitive.int
+    private fun JsonObject.strings(key: String) = getValue(key).jsonArray.map { it.jsonPrimitive.content }
+    private fun JsonObject.items() = getValue("items").jsonArray.map { it.jsonObject }
+}

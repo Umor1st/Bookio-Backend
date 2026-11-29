@@ -6,6 +6,8 @@ import io.ktor.server.plugins.*
 import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.response.respond
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import ru.bookio.domain.error.*
 import ru.bookio.presentation.dto.ErrorBody
 import ru.bookio.presentation.dto.ErrorResponse
@@ -30,6 +32,19 @@ internal fun Application.installApiErrors() {
                 StudentErrorCode.INVALID_ACCOUNT_STATE -> HttpStatusCode.Conflict to "The registration decision cannot be changed."
             }
             call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
+        }
+        exception<BookNotFound> { call, _ ->
+            call.respond(HttpStatusCode.NotFound, ErrorResponse(ErrorBody("BOOK_NOT_FOUND", "Book not found.")))
+        }
+        exception<IsbnAlreadyExists> { call, error ->
+            val details = buildJsonObject {
+                put("bookId", error.bookId.toString())
+                put("archived", error.archived)
+            }
+            call.respond(
+                HttpStatusCode.Conflict,
+                ErrorResponse(ErrorBody("ISBN_ALREADY_EXISTS", "ISBN already belongs to a catalog entry.", details)),
+            )
         }
         exception<BadRequestException> { call, _ ->
             call.respond(HttpStatusCode.BadRequest, ErrorResponse(ErrorBody("INVALID_DATA", "Invalid request data.")))
