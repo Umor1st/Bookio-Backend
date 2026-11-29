@@ -54,6 +54,14 @@ class AuthService(private val repository: AuthRepository, private val passwords:
     suspend fun me(token: String): User = withContext(dbDispatcher) {
         repository.transaction { repository.findSessionUser(tokens.hash(token), clock.instant()) ?: throw AuthError(AuthErrorCode.INVALID_SESSION) }
     }
+
+    suspend fun requireActiveRole(token: String, vararg allowedRoles: Role): User {
+        val user = me(token)
+        if (user.role !in allowedRoles) throw AuthError(AuthErrorCode.FORBIDDEN)
+        if (user.status != AccountStatus.ACTIVE) throw AuthError(AuthErrorCode.ACCOUNT_NOT_APPROVED)
+        return user
+    }
+
     suspend fun logout(token: String) = withContext(dbDispatcher) {
         repository.transaction { if (!repository.revokeSession(tokens.hash(token), clock.instant())) throw AuthError(AuthErrorCode.INVALID_SESSION) }
     }
