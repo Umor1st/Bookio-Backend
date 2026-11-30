@@ -22,6 +22,7 @@ data class Book(
     val createdAt: Instant,
     val updatedAt: Instant,
     val archivedAt: Instant? = null,
+    val coverKey: String? = null,
 )
 
 data class Genre(val id: UUID, val name: String)

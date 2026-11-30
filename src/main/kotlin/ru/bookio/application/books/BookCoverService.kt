@@ -1,0 +1,71 @@
+package ru.bookio.application.books
+
+import java.time.Clock
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import ru.bookio.domain.error.BookNotFound
+import ru.bookio.domain.repository.BookRepository
+
+internal const val MAX_COVER_BYTES = 2 * 1024 * 1024
+internal const val MAX_COVER_PIXELS = 20_000_000L
+internal const val MAX_COVER_SIDE = 1200
+
+internal enum class CoverErrorCode { INVALID_IMAGE, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, COVER_NOT_FOUND }
+internal class CoverError(val code: CoverErrorCode, cause: Throwable? = null) : RuntimeException(cause)
+
+interface BookCoverStorage {
+    fun save(webp: ByteArray): String
+    fun read(key: String): ByteArray?
+    fun delete(key: String)
+}
+
+fun interface BookCoverEncoder {
+    fun encode(image: ByteArray): ByteArray
+}
+
+class BookCoverService(
+    private val books: BookRepository,
+    private val storage: BookCoverStorage,
+    private val encoder: BookCoverEncoder,
+    private val clock: Clock,
+) {
+    private val io = Dispatchers.IO.limitedParallelism(5)
+    private val encoding = Dispatchers.Default.limitedParallelism(2)
+    private val keyPattern = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.webp")
+
+    suspend fun replace(id: UUID, image: ByteArray) {
+        if (image.size > MAX_COVER_BYTES) throw CoverError(CoverErrorCode.PAYLOAD_TOO_LARGE)
+        val webp = withContext(encoding) { encoder.encode(image) }
+        withContext(io) {
+            books.transaction(readOnly = true) { activeBook(id) }
+            val key = storage.save(webp)
+            val previousKey = try {
+                books.transaction {
+                    val book = activeBook(id, lock = true)
+                    books.update(book.copy(coverKey = key, updatedAt = clock.instant()))
+                    book.coverKey
+                }
+            } catch (failure: Exception) {
+                try {
+                    // A connection failure during commit can leave its outcome unknown.
+                    if (!books.transaction(readOnly = true) { books.hasCover(key) }) storage.delete(key)
+                } catch (cleanup: Exception) {
+                    failure.addSuppressed(cleanup)
+                }
+                throw failure
+            }
+            previousKey?.takeIf(keyPattern::matches)?.let(storage::delete)
+        }
+    }
+
+    suspend fun read(key: String): ByteArray = withContext(io) {
+        if (!keyPattern.matches(key) || !books.transaction(readOnly = true) { books.hasCover(key) }) {
+            throw CoverError(CoverErrorCode.COVER_NOT_FOUND)
+        }
+        storage.read(key) ?: throw CoverError(CoverErrorCode.COVER_NOT_FOUND)
+    }
+
+    private fun activeBook(id: UUID, lock: Boolean = false) =
+        books.find(id, lock)?.takeIf { it.archivedAt == null } ?: throw BookNotFound()
+}

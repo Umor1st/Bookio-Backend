@@ -8,6 +8,8 @@ import io.ktor.server.response.respond
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import ru.bookio.application.books.CoverError
+import ru.bookio.application.books.CoverErrorCode
 import ru.bookio.domain.error.*
 import ru.bookio.presentation.dto.ErrorBody
 import ru.bookio.presentation.dto.ErrorResponse
@@ -35,6 +37,16 @@ internal fun Application.installApiErrors() {
         }
         exception<BookNotFound> { call, _ ->
             call.respond(HttpStatusCode.NotFound, ErrorResponse(ErrorBody("BOOK_NOT_FOUND", "Book not found.")))
+        }
+        exception<CoverError> { call, error ->
+            val (status, message) = when (error.code) {
+                CoverErrorCode.INVALID_IMAGE -> HttpStatusCode.BadRequest to "Invalid image or pixel limit exceeded."
+                CoverErrorCode.PAYLOAD_TOO_LARGE -> HttpStatusCode.PayloadTooLarge to "Image exceeds the file size limit."
+                CoverErrorCode.UNSUPPORTED_MEDIA_TYPE ->
+                    HttpStatusCode.UnsupportedMediaType to "Image must be JPEG, PNG or WebP."
+                CoverErrorCode.COVER_NOT_FOUND -> HttpStatusCode.NotFound to "Cover not found."
+            }
+            call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
         }
         exception<IsbnAlreadyExists> { call, error ->
             val details = buildJsonObject {

@@ -25,6 +25,7 @@ dependencies {
     implementation(libs.flyway.postgresql)
     implementation(libs.hikari)
     implementation(libs.postgresql)
+    implementation(libs.webp.imageio)
     runtimeOnly(libs.jcl.over.slf4j)
     runtimeOnly(libs.logback.classic)
 

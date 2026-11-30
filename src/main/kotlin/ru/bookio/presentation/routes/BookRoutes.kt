@@ -8,33 +8,34 @@ import io.ktor.server.routing.*
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
 import ru.bookio.application.auth.AuthService
+import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.BookService
 import ru.bookio.domain.model.*
 import ru.bookio.presentation.mapper.*
 
-internal fun Application.bookRoutes(auth: AuthService, books: BookService) {
+internal fun Application.bookRoutes(auth: AuthService, books: BookService, covers: BookCoverService?, publicOrigin: String) {
     routing {
         route("/api/v1/books") {
             get {
                 val user = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
                 val query = call.request.queryParameters.bookQuery()
-                call.respond(books.list(query, user.role).toDto(Book::toSummaryDto))
+                call.respond(books.list(query, user.role).toDto { it.toSummaryDto(publicOrigin) })
             }
             post {
                 auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
                 val input = call.receiveJson<JsonObject>().toBookFields()
-                call.respond(HttpStatusCode.Created, books.create(input).toDetailDto())
+                call.respond(HttpStatusCode.Created, books.create(input).toDetailDto(publicOrigin))
             }
             route("/{id}") {
                 get {
                     val user = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
-                    call.respond(books.get(call.bookId(), user.role).toDetailDto())
+                    call.respond(books.get(call.bookId(), user.role).toDetailDto(publicOrigin))
                 }
                 patch {
                     auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
                     val id = call.bookId()
                     val patch = call.receiveJson<JsonObject>().toBookPatch()
-                    call.respond(books.update(id, patch).toDetailDto())
+                    call.respond(books.update(id, patch).toDetailDto(publicOrigin))
                 }
                 delete {
                     auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
@@ -43,7 +44,12 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService) {
                 }
                 post("/restore") {
                     auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
-                    call.respond(books.restore(call.bookId()).toDetailDto())
+                    call.respond(books.restore(call.bookId()).toDetailDto(publicOrigin))
+                }
+                if (covers != null) post("/cover") {
+                    auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
+                    covers.replace(call.bookId(), call.receiveCover())
+                    call.respond(HttpStatusCode.NoContent)
                 }
             }
         }
@@ -51,6 +57,7 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService) {
             auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
             call.respond(books.listGenres(call.request.queryParameters.pageRequest()).toDto(Genre::toDto))
         }
+        if (covers != null) publicCoverRoute(covers)
     }
 }
 
