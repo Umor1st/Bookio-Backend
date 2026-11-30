@@ -10,29 +10,32 @@ import ru.bookio.domain.model.BookFields
 import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.Genre
 import ru.bookio.presentation.dto.*
+import ru.bookio.presentation.routes.PUBLIC_COVERS_PATH
 
 internal fun <T, R> CatalogPage<T>.toDto(map: (T) -> R) =
     CatalogPageDto(items.map(map), total, page.limit, page.offset)
 
 internal fun Genre.toDto() = GenreDto(id.toString(), name)
 
-internal fun Book.toSummaryDto() = BookSummaryDto(
+internal fun Book.toSummaryDto(publicOrigin: String) = BookSummaryDto(
     id = id.toString(),
     title = fields.title,
     authors = fields.authors,
     genres = fields.genres,
     totalCopies = fields.totalCopies,
     acceptingReservations = fields.acceptingReservations,
+    coverUrl = coverUrl(publicOrigin),
     availableCopies = fields.totalCopies,
 )
 
-internal fun Book.toDetailDto() = BookDetailDto(
+internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
     id = id.toString(),
     title = fields.title,
     authors = fields.authors,
     genres = fields.genres,
     totalCopies = fields.totalCopies,
     acceptingReservations = fields.acceptingReservations,
+    coverUrl = coverUrl(publicOrigin),
     availableCopies = fields.totalCopies,
     series = fields.series,
     description = fields.description,
@@ -43,6 +46,8 @@ internal fun Book.toDetailDto() = BookDetailDto(
     createdAt = createdAt.toString(),
     updatedAt = updatedAt.toString(),
 )
+
+private fun Book.coverUrl(publicOrigin: String) = coverKey?.let { "$publicOrigin$PUBLIC_COVERS_PATH/$it" }
 
 internal fun JsonObject.toBookFields(): BookFields {
     val input = toBookPatch()

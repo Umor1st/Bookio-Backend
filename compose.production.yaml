@@ -32,6 +32,8 @@ services:
     restart: unless-stopped
     environment:
       PORT: 8080
+      PUBLIC_ORIGIN: https://bookio.duckdns.org
+      COVER_STORAGE_PATH: /app/covers
       AUTH_TRUSTED_PROXY_ADDRESS: 172.30.87.3
       DB_HOST: postgres
       DB_PORT: 5432

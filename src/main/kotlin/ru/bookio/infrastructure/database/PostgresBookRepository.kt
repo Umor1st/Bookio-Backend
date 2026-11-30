@@ -27,6 +27,7 @@ private object Books : Table("books") {
     val series = varchar("series", 200).nullable()
     val description = text("description").nullable()
     val isbn = varchar("isbn", 13).nullable()
+    val coverKey = text("cover_path").nullable()
     val createdAt = timestampWithTimeZone("created_at")
     val updatedAt = timestampWithTimeZone("updated_at")
     val archivedAt = timestampWithTimeZone("archived_at").nullable()
@@ -108,6 +109,9 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         Books.select(Books.id, Books.archivedAt).where { Books.isbn eq isbn }.singleOrNull()
             ?.let { IsbnOwner(it[Books.id].toJavaUuid(), it[Books.archivedAt] != null) }
 
+    override fun hasCover(key: String): Boolean =
+        !Books.select(Books.id).where { Books.coverKey eq key }.empty()
+
     override fun insert(book: Book) {
         val id = book.id.toKotlinUuid()
         writeBookRow(book.fields.isbn) {
@@ -146,6 +150,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         row[Books.series] = fields.series
         row[Books.description] = fields.description
         row[Books.isbn] = fields.isbn
+        row[Books.coverKey] = book.coverKey
         row[Books.updatedAt] = book.updatedAt.atOffset(ZoneOffset.UTC)
         row[Books.archivedAt] = book.archivedAt?.atOffset(ZoneOffset.UTC)
     }
@@ -205,6 +210,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
                 createdAt = row[Books.createdAt].toInstant(),
                 updatedAt = row[Books.updatedAt].toInstant(),
                 archivedAt = row[Books.archivedAt]?.toInstant(),
+                coverKey = row[Books.coverKey],
             )
         }
     }

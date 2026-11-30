@@ -7,7 +7,7 @@ COPY src ./src
 RUN ./gradlew installDist --no-daemon -x test
 
 FROM eclipse-temurin:21-jre-alpine
-RUN addgroup -S bookio && adduser -S -G bookio bookio
+RUN apk add --no-cache gcompat && addgroup -S bookio && adduser -S -G bookio bookio
 WORKDIR /app
 COPY --from=build --chown=bookio:bookio /workspace/build/install/ /app/
 RUN mkdir -p /app/covers && chown bookio:bookio /app/covers

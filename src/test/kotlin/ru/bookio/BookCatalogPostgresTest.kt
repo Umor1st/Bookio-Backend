@@ -1,26 +1,39 @@
 package ru.bookio
 
 import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.ChannelProvider
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.server.testing.testApplication
+import io.ktor.utils.io.ByteReadChannel
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+import javax.imageio.ImageIO
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import kotlin.test.*
+import org.junit.jupiter.api.io.TempDir
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.testcontainers.postgresql.PostgreSQLContainer
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
+import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.BookService
+import ru.bookio.application.books.MAX_COVER_BYTES
 import ru.bookio.application.students.StudentApprovalDecision
 import ru.bookio.application.students.StudentService
 import ru.bookio.bootstrap.configureServer
@@ -28,8 +41,13 @@ import ru.bookio.domain.model.Registration
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
+import ru.bookio.infrastructure.storage.FileBookCoverStorage
+import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
 
 class BookCatalogPostgresTest {
+    @TempDir
+    lateinit var coverDirectory: Path
+
     private val clock = Clock.fixed(Instant.parse("2026-01-01T12:00:00Z"), ZoneOffset.UTC)
     private val books = "/api/v1/books"
     private val genres = "/api/v1/genres"
@@ -197,6 +215,131 @@ class BookCatalogPostgresTest {
             assertIsbnConflict(results.single { it.status != HttpStatusCode.Created }, created.text("id"), archived = false)
             assertEquals(1, client.read(books, librarian).json(HttpStatusCode.OK).int("total"))
         }
+    }
+
+    @Test
+    fun coverUploadReadAndReplacement() = withCatalog { db, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val pending = auth.register(registration("pending"))
+        val student = auth.register(registration("student"))
+        students.decide(student.user.id, StudentApprovalDecision.APPROVE)
+        val origin = "https://covers.example.test:8443"
+        val repository = PostgresBookRepository(db.database)
+        val encoder = WebpBookCoverEncoder()
+        val covers = BookCoverService(repository, FileBookCoverStorage(coverDirectory), encoder, clock)
+
+        testApplication {
+            application { configureServer(auth, books = BookService(repository, clock), covers = covers, publicOrigin = origin) }
+            val id = client.create(librarian, bookInput()).json(HttpStatusCode.Created).text("id")
+            val path = "$books/$id"
+            val png = image("png", 2000, 1500)
+            val jpeg = image("jpeg", 20, 30)
+
+            client.uploadCover("$path/cover", null, png).error(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+            client.uploadCover("$path/cover", pending.token, png).error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.uploadCover("$path/cover", student.token, png).error(HttpStatusCode.Forbidden, "FORBIDDEN")
+            transaction(db.database) { exec("UPDATE users SET status = 'PENDING' WHERE role = 'LIBRARIAN'") }
+            client.uploadCover("$path/cover", librarian, png).error(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+            transaction(db.database) { exec("UPDATE users SET status = 'ACTIVE' WHERE role = 'LIBRARIAN'") }
+            client.uploadCover("$books/${UUID.randomUUID()}/cover", librarian, png)
+                .error(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+
+            val uploaded = client.uploadCover("$path/cover", librarian, png)
+            assertEquals(HttpStatusCode.NoContent, uploaded.status, uploaded.bodyAsText())
+            assertEquals("", uploaded.bodyAsText())
+            val firstUrl = client.read(path, student.token).json(HttpStatusCode.OK).text("coverUrl")
+            assertTrue(firstUrl.startsWith("$origin/media/covers/"))
+            val firstPath = URI(firstUrl).path
+            assertEquals(firstUrl, client.read(books, student.token).json(HttpStatusCode.OK).items().single().text("coverUrl"))
+            val firstBytes = client.get(firstPath).webp()
+            val decoded = ImageIO.read(firstBytes.inputStream())
+            assertEquals(1200, decoded.width)
+            assertEquals(900, decoded.height)
+
+            assertEquals(HttpStatusCode.NoContent, client.uploadCover("$path/cover", librarian, jpeg).status)
+            val secondUrl = client.read(path, librarian).json(HttpStatusCode.OK).text("coverUrl")
+            assertNotEquals(firstUrl, secondUrl)
+            client.get(firstPath).error(HttpStatusCode.NotFound, "COVER_NOT_FOUND")
+            val secondPath = URI(secondUrl).path
+            val secondBytes = client.get(secondPath).webp()
+            assertEquals(30, ImageIO.read(secondBytes.inputStream()).height)
+            assertEquals(HttpStatusCode.NoContent, client.uploadCover("$path/cover", librarian, secondBytes).status)
+            val thirdUrl = client.read(path, librarian).json(HttpStatusCode.OK).text("coverUrl")
+            assertNotEquals(secondUrl, thirdUrl)
+            val thirdPath = URI(thirdUrl).path
+            val thirdBytes = client.get(thirdPath).webp()
+            val thirdKey = thirdPath.substringAfterLast('/')
+
+            client.uploadCover("$path/cover", librarian, jpeg, extra = true).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            client.uploadCover("$path/cover", librarian, jpeg, name = "image").error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            client.uploadCover("$path/cover", librarian, null).error(HttpStatusCode.BadRequest, "INVALID_DATA")
+            client.uploadCover("$path/cover", librarian, "GIF89a".encodeToByteArray())
+                .error(HttpStatusCode.UnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+            client.uploadCover("$path/cover", librarian, png.copyOf(png.size - 12))
+                .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
+            client.uploadCover("$path/cover", librarian, jpeg.copyOf(jpeg.size - 2))
+                .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
+            client.uploadCover("$path/cover", librarian, secondBytes.copyOf(secondBytes.size - 2))
+                .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
+            client.uploadCover("$path/cover", librarian, ByteArray(MAX_COVER_BYTES + 1))
+                .error(HttpStatusCode.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
+            val streamed = client.post("$path/cover") {
+                bearerAuth(librarian)
+                setBody(MultiPartFormDataContent(formData {
+                    append("file", ChannelProvider { ByteReadChannel(ByteArray(MAX_COVER_BYTES + 128 * 1024)) }, coverPartHeaders)
+                }))
+            }
+            streamed.error(HttpStatusCode.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
+            client.uploadCover("$path/cover", librarian, image("png", 5001, 4000))
+                .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
+
+            // Reject the new link in PostgreSQL after the encoder and storage have succeeded.
+            transaction(db.database) {
+                exec("ALTER TABLE books ADD CONSTRAINT reject_cover_replacement CHECK (cover_path = '$thirdKey')")
+            }
+            client.uploadCover("$path/cover", librarian, png).error(HttpStatusCode.InternalServerError, "INTERNAL_ERROR")
+            assertEquals(thirdUrl, client.read(path, librarian).json(HttpStatusCode.OK).text("coverUrl"))
+            assertContentEquals(thirdBytes, client.get(thirdPath).webp())
+            assertEquals(listOf(thirdKey), Files.list(coverDirectory).use { it.map { file -> file.fileName.toString() }.toList() })
+
+            assertEquals(HttpStatusCode.NoContent, client.delete(path) { bearerAuth(librarian) }.status)
+            client.uploadCover("$path/cover", librarian, png).error(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+            assertEquals(thirdUrl, client.read(path, librarian).json(HttpStatusCode.OK).text("coverUrl"))
+            assertContentEquals(thirdBytes, client.get(thirdPath).webp())
+            client.get("/media/covers/${UUID.randomUUID()}.webp").error(HttpStatusCode.NotFound, "COVER_NOT_FOUND")
+            client.get("/media/covers/invalid.webp").error(HttpStatusCode.NotFound, "COVER_NOT_FOUND")
+        }
+    }
+
+    private suspend fun HttpClient.uploadCover(
+        path: String, token: String?, image: ByteArray?, extra: Boolean = false, name: String = "file",
+    ) = post(path) {
+        token?.let { bearerAuth(it) }
+        setBody(MultiPartFormDataContent(formData {
+            if (image != null) append(name, image, coverPartHeaders)
+            if (extra) append("caption", "unexpected")
+        }))
+    }
+
+    private val coverPartHeaders = Headers.build {
+        append(HttpHeaders.ContentDisposition, "filename=client.gif")
+        append(HttpHeaders.ContentType, "image/gif")
+    }
+
+    private suspend fun HttpResponse.webp(): ByteArray {
+        assertEquals(HttpStatusCode.OK, status)
+        assertEquals("image/webp", headers[HttpHeaders.ContentType])
+        val bytes = readRawBytes()
+        assertEquals("RIFF", bytes.decodeToString(0, 4))
+        assertEquals("WEBP", bytes.decodeToString(8, 12))
+        return bytes
+    }
+
+    private fun image(format: String, width: Int, height: Int): ByteArray {
+        val image = BufferedImage(width, height, BufferedImage.TYPE_BYTE_GRAY)
+        val bytes = ByteArrayOutputStream()
+        assertTrue(ImageIO.write(image, format, bytes))
+        return bytes.toByteArray()
     }
 
     private fun withCatalog(block: suspend (DatabaseConnection, AuthService, StudentService) -> Unit) = runBlocking {

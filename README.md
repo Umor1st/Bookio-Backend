@@ -17,6 +17,8 @@ Get-Content .env | Where-Object { $_ -match '^([^#=]+)=(.*)$' } | ForEach-Object
 
 Проверить запуск можно запросом `GET http://localhost:8080/health`. Порт задаётся переменной `PORT`. При запуске приложение подключается к PostgreSQL и выполняет миграции Flyway из `src/main/resources/db/migration`.
 
+`PUBLIC_ORIGIN` задаёт адрес для публичных ссылок на обложки. `COVER_STORAGE_PATH` задаёт каталог для WebP. Если у вас уже есть локальный `.env`, добавьте в него эти две переменные из `.env.example`.
+
 ```sh
 ./gradlew build
 ./gradlew test

@@ -13,6 +13,7 @@ interface BookRepository {
     fun listGenres(page: CatalogPageRequest): CatalogPage<Genre>
     fun find(id: UUID, lock: Boolean = false): Book?
     fun findIsbnOwner(isbn: String): IsbnOwner?
+    fun hasCover(key: String): Boolean
     fun insert(book: Book)
     fun update(book: Book, replaceAuthors: Boolean = false, replaceGenres: Boolean = false)
 }

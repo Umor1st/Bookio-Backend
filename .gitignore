@@ -15,6 +15,7 @@ build/
 *.ipr
 
 # Local configuration
+/covers/
 .env
 .env.*
 !.env.example
