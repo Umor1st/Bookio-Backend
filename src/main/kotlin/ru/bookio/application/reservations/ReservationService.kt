@@ -1,11 +1,15 @@
 package ru.bookio.application.reservations
 
 import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.BookWrite
 import ru.bookio.application.books.requireValidPage
+import ru.bookio.domain.error.AuthError
+import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.error.BookNotFound
 import ru.bookio.domain.error.ReservationError
 import ru.bookio.domain.error.ReservationErrorCode.*
@@ -56,6 +60,64 @@ class ReservationService(
             reservations.find(id, viewerId.takeIf { role == Role.STUDENT }, clock.instant())
                 ?: throw ReservationError(RESERVATION_NOT_FOUND)
         }
+    }
+
+    suspend fun approve(id: UUID, durationDays: Int): ReservationView {
+        if (durationDays != 14 && durationDays != 28) throw ReservationError(INVALID_DURATION)
+        return decide(id) { reservation, now ->
+            reservation.requireProcessing()
+            reservation.copy(
+                status = ReservationStatus.APPROVED,
+                approvedDurationDays = durationDays,
+                approvedAt = now,
+                pickupDeadlineAt = now.plus(Duration.ofHours(72)),
+            )
+        }
+    }
+
+    suspend fun reject(id: UUID, reason: String?): ReservationView {
+        val explanation = reason?.trim()?.takeIf { it.isNotEmpty() }
+        if (explanation != null && ('\u0000' in explanation || explanation.codePointCount(0, explanation.length) > 500)) {
+            throw AuthError(AuthErrorCode.INVALID_DATA)
+        }
+        return decide(id) { reservation, now ->
+            reservation.requireProcessing()
+            reservation.copy(status = ReservationStatus.REJECTED, closedAt = now, rejectionReason = explanation)
+        }
+    }
+
+    suspend fun cancel(id: UUID, viewerId: UUID, role: Role): ReservationView {
+        val studentId = viewerId.takeIf { role == Role.STUDENT }
+        return decide(id, studentId) { reservation, now ->
+            if (reservation.closeReason == CloseReason.PICKUP_EXPIRED) throw ReservationError(PICKUP_EXPIRED)
+            if (reservation.status != ReservationStatus.PROCESSING && reservation.status != ReservationStatus.APPROVED) {
+                throw ReservationError(INVALID_RESERVATION_STATE)
+            }
+            val reason = when (role) {
+                Role.STUDENT -> CloseReason.CANCELLED_BY_STUDENT
+                Role.LIBRARIAN -> CloseReason.CANCELLED_BY_LIBRARIAN
+            }
+            reservation.copy(status = ReservationStatus.COMPLETED, closedAt = now, closeReason = reason)
+        }
+    }
+
+    private suspend fun decide(
+        id: UUID,
+        studentId: UUID? = null,
+        transition: (Reservation, Instant) -> Reservation,
+    ): ReservationView = withContext(dispatcher) {
+        bookWrite.run(resolveBookId = {
+            reservations.findBookId(id, studentId) ?: throw ReservationError(RESERVATION_NOT_FOUND)
+        }) { _, now ->
+            val current = reservations.find(id, studentId, now) ?: throw ReservationError(RESERVATION_NOT_FOUND)
+            val changed = transition(current.reservation, now)
+            reservations.updateDecision(changed)
+            current.copy(reservation = changed)
+        }
+    }
+
+    private fun Reservation.requireProcessing() {
+        if (status != ReservationStatus.PROCESSING) throw ReservationError(INVALID_RESERVATION_STATE)
     }
 
     private suspend fun list(studentId: UUID?, statuses: Set<ReservationStatus>, page: CatalogPageRequest) =

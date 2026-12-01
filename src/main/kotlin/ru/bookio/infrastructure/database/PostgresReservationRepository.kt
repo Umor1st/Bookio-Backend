@@ -2,6 +2,7 @@ package ru.bookio.infrastructure.database
 
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.uuid.Uuid
 import kotlin.uuid.toJavaUuid
@@ -36,7 +37,8 @@ internal object Reservations : Table("reservations") {
 }
 
 internal fun expiredPickup(now: Instant): Op<Boolean> =
-    (Reservations.status eq APPROVED) and (Reservations.pickupDeadlineAt lessEq now.atOffset(ZoneOffset.UTC))
+    (Reservations.status eq APPROVED) and
+        (Reservations.pickupDeadlineAt lessEq now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC))
 
 private fun expiredLoan(now: Instant): Op<Boolean> =
     (Reservations.status eq ISSUED) and (Reservations.dueAt lessEq now.atOffset(ZoneOffset.UTC))
@@ -84,6 +86,25 @@ class PostgresReservationRepository : ReservationRepository {
             if (duplicate) throw ActiveReservationWriteConflict(error)
             throw error
         }
+    }
+
+    override fun findBookId(id: UUID, studentId: UUID?): UUID? {
+        val query = Reservations.select(Reservations.bookId).where { Reservations.id eq id.toKotlinUuid() }
+        if (studentId != null) query.andWhere { Reservations.studentId eq studentId.toKotlinUuid() }
+        return query.singleOrNull()?.get(Reservations.bookId)?.toJavaUuid()
+    }
+
+    override fun updateDecision(reservation: Reservation) {
+        val updated = Reservations.update({ Reservations.id eq reservation.id.toKotlinUuid() }) {
+            it[status] = reservation.status
+            it[approvedDurationDays] = reservation.approvedDurationDays
+            it[approvedAt] = reservation.approvedAt?.atOffset(ZoneOffset.UTC)
+            it[pickupDeadlineAt] = reservation.pickupDeadlineAt?.atOffset(ZoneOffset.UTC)
+            it[closedAt] = reservation.closedAt?.atOffset(ZoneOffset.UTC)
+            it[closeReason] = reservation.closeReason
+            it[rejectionReason] = reservation.rejectionReason
+        }
+        check(updated == 1)
     }
 
     override fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView? =

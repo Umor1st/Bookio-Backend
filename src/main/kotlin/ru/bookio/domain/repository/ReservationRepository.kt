@@ -10,6 +10,8 @@ interface ReservationRepository {
     fun hasOverdue(studentId: UUID, now: Instant): Boolean
     fun hasActive(studentId: UUID, bookId: UUID): Boolean
     fun insert(reservation: Reservation)
+    fun findBookId(id: UUID, studentId: UUID?): UUID?
+    fun updateDecision(reservation: Reservation)
     fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView?
     fun list(
         studentId: UUID?,

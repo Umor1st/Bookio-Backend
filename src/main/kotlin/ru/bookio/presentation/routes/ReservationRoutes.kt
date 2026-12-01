@@ -4,6 +4,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.*
 import io.ktor.server.response.respond
 import io.ktor.server.routing.*
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
@@ -24,12 +25,7 @@ internal fun Application.reservationRoutes(auth: AuthService, reservations: Rese
                 if (body.keys != setOf("bookId", "requestedDurationDays")) invalidRequest()
                 val bookId = (body["bookId"] as? JsonPrimitive)?.takeIf { it.isString }
                     ?.content?.let(::requestUuid) ?: invalidRequest()
-                val duration = (body["requestedDurationDays"] as? JsonPrimitive)?.takeUnless { it.isString }
-                    ?: invalidRequest()
-                val days = duration.intOrNull ?: if (duration.content.toBigIntegerOrNull() != null) {
-                    throw ReservationError(INVALID_DURATION)
-                } else invalidRequest()
-                val saved = reservations.create(student.id, bookId, days)
+                val saved = reservations.create(student.id, bookId, body.duration("requestedDurationDays"))
                 call.respond(HttpStatusCode.Created, saved.toStudentDto(publicOrigin))
             }
             get {
@@ -54,13 +50,49 @@ internal fun Application.reservationRoutes(auth: AuthService, reservations: Rese
             }
             get("/{id}") {
                 val viewer = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
-                val id = call.parameters["id"]?.let(::requestUuid) ?: invalidRequest()
-                val reservation = reservations.get(id, viewer.id, viewer.role)
+                val reservation = reservations.get(call.reservationId(), viewer.id, viewer.role)
                 when (viewer.role) {
                     Role.STUDENT -> call.respond(reservation.toStudentDto(publicOrigin))
                     Role.LIBRARIAN -> call.respond(reservation.toLibrarianDto(publicOrigin))
                 }
             }
+            post("/{id}/approve") {
+                auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
+                val id = call.reservationId()
+                val body = call.receiveOptionalJsonObject() ?: invalidRequest()
+                if (body.keys != setOf("approvedDurationDays")) invalidRequest()
+                val saved = reservations.approve(id, body.duration("approvedDurationDays"))
+                call.respond(saved.toLibrarianDto(publicOrigin))
+            }
+            post("/{id}/reject") {
+                auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
+                val id = call.reservationId()
+                val body = call.receiveOptionalJsonObject()
+                if (body != null && body.keys.any { it != "reason" }) invalidRequest()
+                val reason = when (val value = body?.get("reason")) {
+                    null, JsonNull -> null
+                    is JsonPrimitive -> value.takeIf { it.isString }?.content ?: invalidRequest()
+                    else -> invalidRequest()
+                }
+                call.respond(reservations.reject(id, reason).toLibrarianDto(publicOrigin))
+            }
+            post("/{id}/cancel") {
+                val viewer = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
+                val saved = reservations.cancel(call.reservationId(), viewer.id, viewer.role)
+                when (viewer.role) {
+                    Role.STUDENT -> call.respond(saved.toStudentDto(publicOrigin))
+                    Role.LIBRARIAN -> call.respond(saved.toLibrarianDto(publicOrigin))
+                }
+            }
         }
     }
+}
+
+private fun ApplicationCall.reservationId() = parameters["id"]?.let(::requestUuid) ?: invalidRequest()
+
+private fun JsonObject.duration(field: String): Int {
+    val value = (get(field) as? JsonPrimitive)?.takeUnless { it.isString } ?: invalidRequest()
+    return value.intOrNull ?: if (value.content.toBigIntegerOrNull() != null) {
+        throw ReservationError(INVALID_DURATION)
+    } else invalidRequest()
 }
