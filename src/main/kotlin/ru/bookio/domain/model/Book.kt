@@ -23,7 +23,10 @@ data class Book(
     val updatedAt: Instant,
     val archivedAt: Instant? = null,
     val coverKey: String? = null,
-)
+    val occupancy: BookOccupancy = BookOccupancy(),
+) {
+    val availableCopies: Int get() = fields.totalCopies - occupancy.committed
+}
 
 data class Genre(val id: UUID, val name: String)
 

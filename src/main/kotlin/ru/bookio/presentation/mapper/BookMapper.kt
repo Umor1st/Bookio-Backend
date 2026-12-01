@@ -3,14 +3,13 @@ package ru.bookio.presentation.mapper
 import kotlinx.serialization.json.*
 import ru.bookio.application.books.BookPatch
 import ru.bookio.application.books.TextChange
-import ru.bookio.domain.error.AuthError
-import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.Book
 import ru.bookio.domain.model.BookFields
 import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.Genre
 import ru.bookio.presentation.dto.*
 import ru.bookio.presentation.routes.PUBLIC_COVERS_PATH
+import ru.bookio.presentation.routes.invalidRequest
 
 internal fun <T, R> CatalogPage<T>.toDto(map: (T) -> R) =
     CatalogPageDto(items.map(map), total, page.limit, page.offset)
@@ -24,8 +23,10 @@ internal fun Book.toSummaryDto(publicOrigin: String) = BookSummaryDto(
     genres = fields.genres,
     totalCopies = fields.totalCopies,
     acceptingReservations = fields.acceptingReservations,
-    coverUrl = coverUrl(publicOrigin),
-    availableCopies = fields.totalCopies,
+    coverUrl = coverUrl(coverKey, publicOrigin),
+    availableCopies = availableCopies,
+    reservedCopies = occupancy.reserved,
+    borrowedCopies = occupancy.borrowed,
 )
 
 internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
@@ -35,8 +36,10 @@ internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
     genres = fields.genres,
     totalCopies = fields.totalCopies,
     acceptingReservations = fields.acceptingReservations,
-    coverUrl = coverUrl(publicOrigin),
-    availableCopies = fields.totalCopies,
+    coverUrl = coverUrl(coverKey, publicOrigin),
+    availableCopies = availableCopies,
+    reservedCopies = occupancy.reserved,
+    borrowedCopies = occupancy.borrowed,
     series = fields.series,
     description = fields.description,
     publisher = fields.publisher,
@@ -47,18 +50,18 @@ internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
     updatedAt = updatedAt.toString(),
 )
 
-private fun Book.coverUrl(publicOrigin: String) = coverKey?.let { "$publicOrigin$PUBLIC_COVERS_PATH/$it" }
+internal fun coverUrl(key: String?, publicOrigin: String) = key?.let { "$publicOrigin$PUBLIC_COVERS_PATH/$it" }
 
 internal fun JsonObject.toBookFields(): BookFields {
     val input = toBookPatch()
     return BookFields(
-        title = input.title ?: invalidBookRequest(),
-        authors = input.authors ?: invalidBookRequest(),
-        genres = input.genres ?: invalidBookRequest(),
-        publisher = input.publisher ?: invalidBookRequest(),
-        publicationYear = input.publicationYear ?: invalidBookRequest(),
-        totalCopies = input.totalCopies ?: invalidBookRequest(),
-        acceptingReservations = input.acceptingReservations ?: invalidBookRequest(),
+        title = input.title ?: invalidRequest(),
+        authors = input.authors ?: invalidRequest(),
+        genres = input.genres ?: invalidRequest(),
+        publisher = input.publisher ?: invalidRequest(),
+        publicationYear = input.publicationYear ?: invalidRequest(),
+        totalCopies = input.totalCopies ?: invalidRequest(),
+        acceptingReservations = input.acceptingReservations ?: invalidRequest(),
         series = input.series?.value,
         description = input.description?.value,
         isbn = input.isbn?.value,
@@ -71,7 +74,7 @@ private val bookFields = setOf(
 )
 
 internal fun JsonObject.toBookPatch(): BookPatch {
-    if (isEmpty() || keys.any { it !in bookFields }) invalidBookRequest()
+    if (isEmpty() || keys.any { it !in bookFields }) invalidRequest()
     return BookPatch(
         title = get("title")?.asText(),
         authors = get("authors")?.asNames(),
@@ -87,17 +90,15 @@ internal fun JsonObject.toBookPatch(): BookPatch {
 }
 
 private fun JsonElement.asText() =
-    (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalidBookRequest()
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalidRequest()
 
 private fun JsonElement.asNames() =
-    (this as? JsonArray)?.map { it.asText() } ?: invalidBookRequest()
+    (this as? JsonArray)?.map { it.asText() } ?: invalidRequest()
 
 private fun JsonElement.asInt() =
-    (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalidBookRequest()
+    (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalidRequest()
 
 private fun JsonElement.asBoolean() =
-    (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBooleanStrictOrNull() ?: invalidBookRequest()
+    (this as? JsonPrimitive)?.takeUnless { it.isString }?.content?.toBooleanStrictOrNull() ?: invalidRequest()
 
 private fun JsonElement.asTextChange() = TextChange(if (this == JsonNull) null else asText())
-
-internal fun invalidBookRequest(): Nothing = throw AuthError(AuthErrorCode.INVALID_DATA)

@@ -1,6 +1,7 @@
 package ru.bookio.application.books
 
 import java.time.Clock
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,12 +39,14 @@ class BookCoverService(
         if (image.size > MAX_COVER_BYTES) throw CoverError(CoverErrorCode.PAYLOAD_TOO_LARGE)
         val webp = withContext(encoding) { encoder.encode(image) }
         withContext(io) {
-            books.transaction(readOnly = true) { activeBook(id) }
+            books.transaction(readOnly = true) { activeBook(id, clock.instant()) }
             val key = storage.save(webp)
             val previousKey = try {
                 books.transaction {
-                    val book = activeBook(id, lock = true)
-                    books.update(book.copy(coverKey = key, updatedAt = clock.instant()))
+                    if (!books.lock(id)) throw BookNotFound()
+                    val now = clock.instant()
+                    val book = activeBook(id, now)
+                    books.update(book.copy(coverKey = key, updatedAt = now))
                     book.coverKey
                 }
             } catch (failure: Exception) {
@@ -66,6 +69,6 @@ class BookCoverService(
         storage.read(key) ?: throw CoverError(CoverErrorCode.COVER_NOT_FOUND)
     }
 
-    private fun activeBook(id: UUID, lock: Boolean = false) =
-        books.find(id, lock)?.takeIf { it.archivedAt == null } ?: throw BookNotFound()
+    private fun activeBook(id: UUID, now: Instant) =
+        books.find(id, now)?.takeIf { it.archivedAt == null } ?: throw BookNotFound()
 }

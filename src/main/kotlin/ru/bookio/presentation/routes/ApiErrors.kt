@@ -38,6 +38,24 @@ internal fun Application.installApiErrors() {
         exception<BookNotFound> { call, _ ->
             call.respond(HttpStatusCode.NotFound, ErrorResponse(ErrorBody("BOOK_NOT_FOUND", "Book not found.")))
         }
+        exception<BookConflict> { call, error ->
+            val message = when (error.code) {
+                BookConflictCode.STOCK_BELOW_COMMITTED -> "Stock cannot be lower than the number of committed copies."
+                BookConflictCode.BOOK_HAS_ACTIVE_RESERVATIONS -> "The book has active reservations."
+            }
+            call.respond(HttpStatusCode.Conflict, ErrorResponse(ErrorBody(error.code.name, message)))
+        }
+        exception<ReservationError> { call, error ->
+            val (status, message) = when (error.code) {
+                ReservationErrorCode.INVALID_DURATION -> HttpStatusCode.BadRequest to "Choose a duration of 14 or 28 days."
+                ReservationErrorCode.RESERVATION_NOT_FOUND -> HttpStatusCode.NotFound to "Reservation not found."
+                ReservationErrorCode.OVERDUE_BLOCK -> HttpStatusCode.Conflict to "Return overdue books before making a reservation."
+                ReservationErrorCode.ACTIVE_RESERVATION_EXISTS -> HttpStatusCode.Conflict to "An active reservation already exists."
+                ReservationErrorCode.BOOK_NOT_ACCEPTING_RESERVATIONS -> HttpStatusCode.Conflict to "The book is not accepting reservations."
+                ReservationErrorCode.NO_AVAILABLE_COPIES -> HttpStatusCode.Conflict to "There are no available copies."
+            }
+            call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
+        }
         exception<CoverError> { call, error ->
             val (status, message) = when (error.code) {
                 CoverErrorCode.INVALID_IMAGE -> HttpStatusCode.BadRequest to "Invalid image or pixel limit exceeded."

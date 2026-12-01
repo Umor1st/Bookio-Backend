@@ -5,7 +5,6 @@ import io.ktor.http.Parameters
 import io.ktor.server.application.*
 import io.ktor.server.response.respond
 import io.ktor.server.routing.*
-import java.util.UUID
 import kotlinx.serialization.json.JsonObject
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.books.BookCoverService
@@ -61,40 +60,22 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService, cover
     }
 }
 
-private fun RoutingCall.bookId() = parameters["id"]?.let(::catalogUuid) ?: invalidBookRequest()
-
-private fun catalogUuid(value: String): UUID {
-    val id = try {
-        UUID.fromString(value)
-    } catch (_: IllegalArgumentException) {
-        invalidBookRequest()
-    }
-    if (!id.toString().equals(value, ignoreCase = true)) invalidBookRequest()
-    return id
-}
+private fun RoutingCall.bookId() = parameters["id"]?.let(::requestUuid) ?: invalidRequest()
 
 private fun Parameters.bookQuery() = BookQuery(
     page = pageRequest(),
-    archived = single("archived")?.let { it.toBooleanStrictOrNull() ?: invalidBookRequest() } ?: false,
+    archived = single("archived")?.let { it.toBooleanStrictOrNull() ?: invalidRequest() } ?: false,
     sort = when (single("sort")) {
         null, "default" -> BookSort.DEFAULT
         "rating_asc" -> BookSort.RATING_ASC
         "rating_desc" -> BookSort.RATING_DESC
-        else -> invalidBookRequest()
+        else -> invalidRequest()
     },
     search = single("search"),
-    genreIds = getAll("genreId").orEmpty().map(::catalogUuid).toSet(),
+    genreIds = getAll("genreId").orEmpty().map(::requestUuid).toSet(),
     author = single("author"),
     year = integer("year"),
     publisher = single("publisher"),
 )
 
-private fun Parameters.pageRequest() = CatalogPageRequest(
-    limit = integer("limit") ?: 20,
-    offset = integer("offset") ?: 0,
-)
-
-private fun Parameters.integer(name: String) = single(name)?.let { it.toIntOrNull() ?: invalidBookRequest() }
-
-private fun Parameters.single(name: String) =
-    getAll(name)?.let { it.singleOrNull() ?: invalidBookRequest() }
+private fun Parameters.integer(name: String) = single(name)?.let { it.toIntOrNull() ?: invalidRequest() }

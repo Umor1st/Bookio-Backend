@@ -1,0 +1,169 @@
+package ru.bookio.infrastructure.database
+
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.UUID
+import kotlin.uuid.Uuid
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
+import org.jetbrains.exposed.v1.core.*
+import org.jetbrains.exposed.v1.javatime.timestampWithTimeZone
+import org.jetbrains.exposed.v1.jdbc.*
+import org.postgresql.util.PSQLException
+import ru.bookio.domain.model.*
+import ru.bookio.domain.model.ReservationStatus.*
+import ru.bookio.domain.repository.ActiveReservationWriteConflict
+import ru.bookio.domain.repository.ReservationRepository
+
+private val reservedStatuses = listOf(PROCESSING, APPROVED)
+private val activeStatuses = ReservationStatus.entries.filter { it.active }
+
+internal object Reservations : Table("reservations") {
+    val id = uuid("id")
+    val studentId = uuid("student_id")
+    val bookId = uuid("book_id")
+    val status = enumerationByName<ReservationStatus>("status", 16)
+    val requestedDurationDays = integer("requested_duration_days")
+    val approvedDurationDays = integer("approved_duration_days").nullable()
+    val createdAt = timestampWithTimeZone("created_at")
+    val approvedAt = timestampWithTimeZone("approved_at").nullable()
+    val pickupDeadlineAt = timestampWithTimeZone("pickup_deadline_at").nullable()
+    val issuedAt = timestampWithTimeZone("issued_at").nullable()
+    val dueAt = timestampWithTimeZone("due_at").nullable()
+    val closedAt = timestampWithTimeZone("closed_at").nullable()
+    val closeReason = enumerationByName<CloseReason>("close_reason", 24).nullable()
+    val rejectionReason = varchar("rejection_reason", 500).nullable()
+}
+
+internal fun expiredPickup(now: Instant): Op<Boolean> =
+    (Reservations.status eq APPROVED) and (Reservations.pickupDeadlineAt lessEq now.atOffset(ZoneOffset.UTC))
+
+private fun expiredLoan(now: Instant): Op<Boolean> =
+    (Reservations.status eq ISSUED) and (Reservations.dueAt lessEq now.atOffset(ZoneOffset.UTC))
+
+internal fun loadBookOccupancy(ids: List<Uuid>, now: Instant): Map<Uuid, BookOccupancy> {
+    val count = Reservations.id.count()
+    return Reservations.select(Reservations.bookId, Reservations.status, count).where {
+        (Reservations.bookId inList ids) and (Reservations.status inList activeStatuses) and
+            not(expiredPickup(now))
+    }.groupBy(Reservations.bookId, Reservations.status)
+        .groupBy { it[Reservations.bookId] }
+        .mapValues { (_, rows) ->
+            val (reserved, borrowed) = rows.partition { it[Reservations.status] in reservedStatuses }
+            BookOccupancy(reserved.sumOf { it[count] }.toInt(), borrowed.sumOf { it[count] }.toInt())
+        }
+}
+
+class PostgresReservationRepository : ReservationRepository {
+    override fun hasOverdue(studentId: UUID, now: Instant): Boolean =
+        !Reservations.select(Reservations.id).where {
+            (Reservations.studentId eq studentId.toKotlinUuid()) and
+                ((Reservations.status eq OVERDUE) or expiredLoan(now))
+        }.empty()
+
+    override fun hasActive(studentId: UUID, bookId: UUID): Boolean =
+        !Reservations.select(Reservations.id).where {
+            (Reservations.studentId eq studentId.toKotlinUuid()) and (Reservations.bookId eq bookId.toKotlinUuid()) and
+                (Reservations.status inList activeStatuses)
+        }.empty()
+
+    override fun insert(reservation: Reservation) {
+        try {
+            Reservations.insert {
+                it[id] = reservation.id.toKotlinUuid()
+                it[studentId] = reservation.studentId.toKotlinUuid()
+                it[bookId] = reservation.bookId.toKotlinUuid()
+                it[status] = reservation.status
+                it[requestedDurationDays] = reservation.requestedDurationDays
+                it[createdAt] = reservation.createdAt.atOffset(ZoneOffset.UTC)
+            }
+        } catch (error: Exception) {
+            val duplicate = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<PSQLException>().any {
+                it.sqlState == "23505" && it.serverErrorMessage?.constraint == "reservations_one_active_per_student_book_idx"
+            }
+            if (duplicate) throw ActiveReservationWriteConflict(error)
+            throw error
+        }
+    }
+
+    override fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView? =
+        loadViews(views(studentId).andWhere { Reservations.id eq id.toKotlinUuid() }.toList(), now).singleOrNull()
+
+    override fun list(
+        studentId: UUID?,
+        statuses: Set<ReservationStatus>,
+        page: CatalogPageRequest,
+        now: Instant,
+    ): CatalogPage<ReservationView> {
+        val effectiveStatus = Case()
+            .When(expiredPickup(now), QueryParameter(COMPLETED, Reservations.status.columnType))
+            .When(expiredLoan(now), QueryParameter(OVERDUE, Reservations.status.columnType))
+            .Else(Reservations.status)
+        val matches = views(studentId).andWhere { effectiveStatus inList statuses }
+        val total = matches.count()
+        val sortDate = if (statuses.any { it.active }) Reservations.createdAt else Case()
+            .When(expiredPickup(now), Reservations.pickupDeadlineAt)
+            .Else(Reservations.closedAt)
+        val rows = matches.orderBy(sortDate to SortOrder.DESC, Reservations.id to SortOrder.ASC)
+            .limit(page.limit).offset(page.offset.toLong()).toList()
+        return CatalogPage(loadViews(rows, now), total, page)
+    }
+
+    private fun views(studentId: UUID?): Query {
+        val query = Reservations.join(Books, JoinType.INNER, Reservations.bookId, Books.id)
+            .join(Users, JoinType.INNER, Reservations.studentId, Users.id)
+            .select(Reservations.columns + listOf(
+                Books.title, Books.coverKey, Books.archivedAt,
+                Users.lastName, Users.firstName, Users.middleName, Users.grade, Users.classLetter,
+            ))
+        if (studentId != null) query.andWhere { Reservations.studentId eq studentId.toKotlinUuid() }
+        return query
+    }
+
+    private fun loadViews(rows: List<ResultRow>, now: Instant): List<ReservationView> {
+        if (rows.isEmpty()) return emptyList()
+        val authors = loadBookAuthors(rows.map { it[Reservations.bookId] }.distinct())
+        return rows.map { row ->
+            val bookId = row[Reservations.bookId]
+            val reservation = row.toReservation(now)
+            ReservationView(
+                reservation = reservation,
+                book = BookBrief(
+                    reservation.bookId, row[Books.title], authors.getValue(bookId),
+                    row[Books.coverKey], row[Books.archivedAt] != null,
+                ),
+                student = StudentBrief(
+                    reservation.studentId, row[Users.lastName], row[Users.firstName], row[Users.middleName],
+                    checkNotNull(row[Users.grade]).toInt(), checkNotNull(row[Users.classLetter]),
+                ),
+            )
+        }
+    }
+
+    private fun ResultRow.toReservation(now: Instant): Reservation {
+        val pickup = this[Reservations.pickupDeadlineAt]?.toInstant()
+        val due = this[Reservations.dueAt]?.toInstant()
+        val status = this[Reservations.status]
+        val expired = status == APPROVED && now >= checkNotNull(pickup)
+        return Reservation(
+            id = this[Reservations.id].toJavaUuid(),
+            studentId = this[Reservations.studentId].toJavaUuid(),
+            bookId = this[Reservations.bookId].toJavaUuid(),
+            status = when {
+                expired -> COMPLETED
+                status == ISSUED && now >= checkNotNull(due) -> OVERDUE
+                else -> status
+            },
+            requestedDurationDays = this[Reservations.requestedDurationDays],
+            createdAt = this[Reservations.createdAt].toInstant(),
+            approvedDurationDays = this[Reservations.approvedDurationDays],
+            approvedAt = this[Reservations.approvedAt]?.toInstant(),
+            pickupDeadlineAt = pickup,
+            issuedAt = this[Reservations.issuedAt]?.toInstant(),
+            dueAt = due,
+            closedAt = if (expired) pickup else this[Reservations.closedAt]?.toInstant(),
+            closeReason = if (expired) CloseReason.PICKUP_EXPIRED else this[Reservations.closeReason],
+            rejectionReason = this[Reservations.rejectionReason],
+        )
+    }
+}

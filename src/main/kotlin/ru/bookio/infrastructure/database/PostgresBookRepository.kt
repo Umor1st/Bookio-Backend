@@ -1,6 +1,7 @@
 package ru.bookio.infrastructure.database
 
 import java.sql.Connection
+import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.uuid.Uuid
@@ -17,7 +18,7 @@ import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.IsbnOwner
 import ru.bookio.domain.repository.IsbnWriteConflict
 
-private object Books : Table("books") {
+internal object Books : Table("books") {
     val id = uuid("id")
     val title = varchar("title", 255)
     val publisher = varchar("publisher", 200)
@@ -33,7 +34,7 @@ private object Books : Table("books") {
     val archivedAt = timestampWithTimeZone("archived_at").nullable()
 }
 
-private object BookAuthors : Table("book_authors") {
+internal object BookAuthors : Table("book_authors") {
     val bookId = uuid("book_id")
     val position = integer("position")
     val name = varchar("name", 200)
@@ -58,7 +59,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
             readOnly = readOnly,
         ) { block() }
 
-    override fun listBooks(query: BookQuery): CatalogPage<Book> {
+    override fun listBooks(query: BookQuery, now: Instant): CatalogPage<Book> {
         val matches = Books.selectAll().where {
             if (query.archived) Books.archivedAt.isNotNull() else Books.archivedAt.isNull()
         }
@@ -85,7 +86,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         if (query.sort == BookSort.DEFAULT) matches.orderBy(Books.createdAt to SortOrder.DESC)
         val rows = matches.orderBy(Books.id to SortOrder.ASC).limit(query.page.limit)
             .offset(query.page.offset.toLong()).toList()
-        return CatalogPage(loadBooks(rows), total, query.page)
+        return CatalogPage(loadBooks(rows, now), total, query.page)
     }
 
     override fun listGenres(page: CatalogPageRequest): CatalogPage<Genre> {
@@ -99,10 +100,18 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         return CatalogPage(items, total, page)
     }
 
-    override fun find(id: UUID, lock: Boolean): Book? {
-        val query = Books.selectAll().where { Books.id eq id.toKotlinUuid() }
-        if (lock) query.forUpdate()
-        return loadBooks(query.toList()).singleOrNull()
+    override fun find(id: UUID, now: Instant): Book? =
+        loadBooks(Books.selectAll().where { Books.id eq id.toKotlinUuid() }.toList(), now).singleOrNull()
+
+    override fun lock(id: UUID): Boolean =
+        Books.select(Books.id).where { Books.id eq id.toKotlinUuid() }.forUpdate().singleOrNull() != null
+
+    override fun expirePickupReservations(id: UUID, now: Instant) {
+        Reservations.update({ (Reservations.bookId eq id.toKotlinUuid()) and expiredPickup(now) }) {
+            it[status] = ReservationStatus.COMPLETED
+            it[closeReason] = CloseReason.PICKUP_EXPIRED
+            it.update(closedAt, pickupDeadlineAt)
+        }
     }
 
     override fun findIsbnOwner(isbn: String): IsbnOwner? =
@@ -180,12 +189,11 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         }
     }
 
-    private fun loadBooks(rows: List<ResultRow>): List<Book> {
+    private fun loadBooks(rows: List<ResultRow>, now: Instant): List<Book> {
         if (rows.isEmpty()) return emptyList()
         val ids = rows.map { it[Books.id] }
-        val authors = BookAuthors.select(BookAuthors.bookId, BookAuthors.name)
-            .where { BookAuthors.bookId inList ids }.orderBy(BookAuthors.position to SortOrder.ASC)
-            .groupBy({ it[BookAuthors.bookId] }, { it[BookAuthors.name] })
+        val authors = loadBookAuthors(ids)
+        val occupancy = loadBookOccupancy(ids, now)
         val genres = BookGenres.join(Genres, JoinType.INNER, BookGenres.genreId, Genres.id)
             .select(BookGenres.bookId, Genres.name)
             .where { BookGenres.bookId inList ids }
@@ -211,6 +219,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
                 updatedAt = row[Books.updatedAt].toInstant(),
                 archivedAt = row[Books.archivedAt]?.toInstant(),
                 coverKey = row[Books.coverKey],
+                occupancy = occupancy[id] ?: BookOccupancy(),
             )
         }
     }
@@ -230,3 +239,8 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         }
     }
 }
+
+internal fun loadBookAuthors(ids: List<Uuid>): Map<Uuid, List<String>> =
+    BookAuthors.select(BookAuthors.bookId, BookAuthors.name)
+        .where { BookAuthors.bookId inList ids }.orderBy(BookAuthors.position to SortOrder.ASC)
+        .groupBy({ it[BookAuthors.bookId] }, { it[BookAuthors.name] })

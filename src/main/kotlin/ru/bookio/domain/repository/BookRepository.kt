@@ -1,5 +1,6 @@
 package ru.bookio.domain.repository
 
+import java.time.Instant
 import java.util.UUID
 import ru.bookio.domain.model.*
 
@@ -9,9 +10,11 @@ class IsbnWriteConflict(val isbn: String, cause: Throwable) : RuntimeException(c
 
 interface BookRepository {
     fun <T> transaction(readOnly: Boolean = false, block: () -> T): T
-    fun listBooks(query: BookQuery): CatalogPage<Book>
+    fun listBooks(query: BookQuery, now: Instant): CatalogPage<Book>
     fun listGenres(page: CatalogPageRequest): CatalogPage<Genre>
-    fun find(id: UUID, lock: Boolean = false): Book?
+    fun find(id: UUID, now: Instant): Book?
+    fun lock(id: UUID): Boolean
+    fun expirePickupReservations(id: UUID, now: Instant)
     fun findIsbnOwner(isbn: String): IsbnOwner?
     fun hasCover(key: String): Boolean
     fun insert(book: Book)
