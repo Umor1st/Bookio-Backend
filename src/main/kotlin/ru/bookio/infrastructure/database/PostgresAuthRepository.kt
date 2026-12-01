@@ -17,7 +17,7 @@ import ru.bookio.domain.repository.AuthRepository
 import ru.bookio.domain.repository.LibrarianRepository
 import ru.bookio.domain.repository.StudentRepository
 
-private object Users : Table("users") {
+internal object Users : Table("users") {
     val id = uuid("id"); val login = varchar("login", 32); val passwordHash = varchar("password_hash", 60)
     val lastName = varchar("last_name", 100); val firstName = varchar("first_name", 100); val middleName = varchar("middle_name", 100).nullable()
     val grade = short("grade").nullable(); val classLetter = varchar("class_letter", 5).nullable()

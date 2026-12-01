@@ -11,6 +11,7 @@ import kotlinx.serialization.json.Json
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.BookService
+import ru.bookio.application.reservations.ReservationService
 import ru.bookio.application.students.StudentService
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.*
@@ -26,6 +27,7 @@ fun Application.configureServer(
     books: BookService? = null,
     covers: BookCoverService? = null,
     publicOrigin: String = "http://localhost:8080",
+    reservations: ReservationService? = null,
 ) {
     install(ContentNegotiation) { json(Json { explicitNulls = true; encodeDefaults = true }) }
     installApiErrors()
@@ -33,6 +35,7 @@ fun Application.configureServer(
     authRoutes(auth, limiter, trustedProxyAddress)
     if (students != null) studentRoutes(auth, students)
     if (books != null) bookRoutes(auth, books, covers, publicOrigin)
+    if (reservations != null) reservationRoutes(auth, reservations, publicOrigin)
 }
 fun main(args: Array<String>) {
     val env = System.getenv()
@@ -55,11 +58,13 @@ private fun startServer(config: AppConfig) {
         val students = StudentService(repository, clock)
         val bookRepository = PostgresBookRepository(connection.database)
         val books = BookService(bookRepository, clock)
+        val reservations = ReservationService(bookRepository, PostgresReservationRepository(), clock)
         val covers = BookCoverService(bookRepository, FileBookCoverStorage(config.coverStoragePath), WebpBookCoverEncoder(), clock)
         embeddedServer(Netty, port = config.port, host = "0.0.0.0") {
             configureServer(
                 auth, trustedProxyAddress = config.authTrustedProxyAddress,
                 students = students, books = books, covers = covers, publicOrigin = config.publicOrigin,
+                reservations = reservations,
             )
         }.start(wait = true)
     }

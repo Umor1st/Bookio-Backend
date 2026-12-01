@@ -16,7 +16,6 @@ import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.CoverError
 import ru.bookio.application.books.CoverErrorCode
 import ru.bookio.application.books.MAX_COVER_BYTES
-import ru.bookio.presentation.mapper.invalidBookRequest
 
 internal const val PUBLIC_COVERS_PATH = "/media/covers"
 private const val COVER_PART_LIMIT = MAX_COVER_BYTES + 1L
@@ -32,7 +31,7 @@ internal suspend fun ApplicationCall.receiveCover(): ByteArray {
     val type = try {
         request.contentType()
     } catch (_: BadContentTypeFormatException) {
-        invalidBookRequest()
+        invalidRequest()
     }
     if (!type.match(ContentType.MultiPart.FormData)) throw UnsupportedMediaTypeException(type)
 
@@ -40,9 +39,9 @@ internal suspend fun ApplicationCall.receiveCover(): ByteArray {
     return supervisorScope {
         try {
             val multipart = receiveMultipart(formFieldLimit = COVER_PART_LIMIT)
-            val part = multipart.readPart() ?: invalidBookRequest()
+            val part = multipart.readPart() ?: invalidRequest()
             val image = try {
-                if (part !is PartData.FileItem || part.name != "file") invalidBookRequest()
+                if (part !is PartData.FileItem || part.name != "file") invalidRequest()
                 part.readCoverBytes()
             } catch (failure: Exception) {
                 coroutineContext.cancelChildren()
@@ -53,13 +52,13 @@ internal suspend fun ApplicationCall.receiveCover(): ByteArray {
             multipart.readPart()?.let {
                 coroutineContext.cancelChildren()
                 runCatching { it.release() }
-                invalidBookRequest()
+                invalidRequest()
             }
             image
         } catch (_: IOException) {
-            invalidBookRequest()
+            invalidRequest()
         } catch (_: BadContentTypeFormatException) {
-            invalidBookRequest()
+            invalidRequest()
         } finally {
             coroutineContext.cancelChildren()
         }
