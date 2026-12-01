@@ -10,6 +10,7 @@ import java.sql.DriverManager
 import java.sql.SQLException
 import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlin.test.*
@@ -30,7 +31,12 @@ import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
 
 class ReservationPostgresTest {
-    private val clock = Clock.fixed(Instant.parse("2026-01-01T12:00:00Z"), ZoneOffset.UTC)
+    private val clock = object : Clock() {
+        @Volatile var now: Instant = Instant.parse("2026-01-01T12:00:00Z")
+        override fun instant() = now
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId): Clock = fixed(now, zone)
+    }
     private val books = "/api/v1/books"
     private val reservations = "/api/v1/reservations"
 
@@ -259,6 +265,158 @@ class ReservationPostgresTest {
         assertEquals(JsonPrimitive(true), historicalBook["archived"])
     }
 
+    @Test
+    fun reservationDecisionsEnforceRoleOwnershipAndState() = withServer { _, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val bob = activeToken(auth, students, "bob")
+        val book = client.createBook(librarian)
+        val id = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        val approval = """{"approvedDurationDays":28}"""
+
+        client.decision(id, "approve", alice, approval).assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.decision(id, "reject", alice).assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.decision(id, "cancel", bob).assertError(HttpStatusCode.NotFound, "RESERVATION_NOT_FOUND")
+        client.decision(UUID.randomUUID().toString(), "approve", librarian, approval)
+            .assertError(HttpStatusCode.NotFound, "RESERVATION_NOT_FOUND")
+        client.decision(id, "approve", librarian).assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        client.decision(id, "approve", librarian, "{}").assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        client.decision(id, "approve", librarian, """{"approvedDurationDays":21}""")
+            .assertError(HttpStatusCode.BadRequest, "INVALID_DURATION")
+
+        val approvedAt = clock.instant()
+        val approved = client.decision(id, "approve", librarian, approval).json(HttpStatusCode.OK)
+        assertEquals("APPROVED", approved.text("status"))
+        assertEquals(14, approved.int("requestedDurationDays"))
+        assertEquals(28, approved.int("approvedDurationDays"))
+        assertEquals(approvedAt.toString(), approved.text("approvedAt"))
+        assertEquals(approvedAt.plusSeconds(72 * 3600).toString(), approved.text("pickupDeadlineAt"))
+        assertTrue("student" in approved)
+        assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), reserved = 1, available = 0)
+        client.decision(id, "approve", librarian, approval).assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+        client.decision(id, "reject", librarian).assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+
+        val cancelled = client.decision(id, "cancel", alice).json(HttpStatusCode.OK)
+        assertEquals("COMPLETED", cancelled.text("status"))
+        assertEquals("CANCELLED_BY_STUDENT", cancelled.text("closeReason"))
+        assertEquals(clock.instant().toString(), cancelled.text("closedAt"))
+        assertEquals(approved["pickupDeadlineAt"], cancelled["pickupDeadlineAt"])
+        assertFalse("student" in cancelled)
+        client.decision(id, "cancel", alice).assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+
+        val nextId = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        val librarianCancelled = client.decision(nextId, "cancel", librarian).json(HttpStatusCode.OK)
+        assertEquals("COMPLETED", librarianCancelled.text("status"))
+        assertEquals("CANCELLED_BY_LIBRARIAN", librarianCancelled.text("closeReason"))
+        assertEquals(JsonNull, librarianCancelled["pickupDeadlineAt"])
+        assertTrue("student" in librarianCancelled)
+        assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), reserved = 0, available = 1)
+    }
+
+    @Test
+    fun rejectionAcceptsOptionalExplanationAndReleasesStock() = withServer { _, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val book = client.createBook(librarian)
+        val firstId = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        val tooLong = "x".repeat(501)
+        client.decision(firstId, "reject", librarian, """{"reason":"$tooLong"}""")
+            .assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        client.decision(firstId, "reject", librarian, """{"reason":42}""")
+            .assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        client.decision(firstId, "reject", librarian, "{").assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        client.decision(firstId, "reject", librarian, "text", ContentType.Text.Plain)
+            .assertError(HttpStatusCode.UnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
+
+        val rejected = client.decision(firstId, "reject", librarian, """{"reason":"  Книга повреждена  "}""")
+            .json(HttpStatusCode.OK)
+        assertEquals("REJECTED", rejected.text("status"))
+        assertEquals("Книга повреждена", rejected.text("rejectionReason"))
+        assertEquals(clock.instant().toString(), rejected.text("closedAt"))
+        assertEquals(JsonNull, rejected["closeReason"])
+        assertEquals(rejected["rejectionReason"], client.read("$reservations/$firstId", alice)
+            .json(HttpStatusCode.OK)["rejectionReason"])
+
+        for (body in listOf(null, "{}", """{"reason":null}""", """{"reason":"   "}""")) {
+            val id = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+            val result = client.decision(id, "reject", librarian, body).json(HttpStatusCode.OK)
+            assertEquals("REJECTED", result.text("status"))
+            assertEquals(JsonNull, result["rejectionReason"])
+            assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), reserved = 0, available = 1)
+        }
+    }
+
+    @Test
+    fun exactPickupDeadlineIsAppliedToReadsAndWritesBeforeScheduler() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val bob = activeToken(auth, students, "bob")
+        val fixtures = List(5) {
+            val book = client.createBook(librarian)
+            val id = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+            client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+            book to id
+        }
+        val (cancelBook, cancelId) = fixtures[0]
+        val (reserveBook, reserveId) = fixtures[1]
+        val (stockBook, stockId) = fixtures[2]
+        val (archiveBook, archiveId) = fixtures[3]
+        val (_, earlyCancelId) = fixtures[4]
+        val deadline = clock.instant().plusSeconds(72 * 3600)
+        clock.now = deadline.minusNanos(1)
+        assertEquals("APPROVED", client.read("$reservations/$cancelId", alice).json(HttpStatusCode.OK).text("status"))
+        assertTrue(cancelId in client.read("$reservations?status=APPROVED", librarian).json(HttpStatusCode.OK).ids())
+        assertStock(client.read("$books/$cancelBook", alice).json(HttpStatusCode.OK), reserved = 1, available = 0)
+        assertEquals("CANCELLED_BY_STUDENT",
+            client.decision(earlyCancelId, "cancel", alice).json(HttpStatusCode.OK).text("closeReason"))
+
+        clock.now = deadline
+        val effective = client.read("$reservations/$cancelId", alice).json(HttpStatusCode.OK)
+        assertEquals("COMPLETED", effective.text("status"))
+        assertEquals("PICKUP_EXPIRED", effective.text("closeReason"))
+        assertEquals(deadline.toString(), effective.text("closedAt"))
+        assertTrue(client.read("$reservations?status=APPROVED", librarian).json(HttpStatusCode.OK).ids().isEmpty())
+        assertTrue(cancelId in client.read("$reservations/my?group=completed", alice).json(HttpStatusCode.OK).ids())
+        assertStock(client.read("$books/$cancelBook", alice).json(HttpStatusCode.OK), reserved = 0, available = 1)
+
+        client.decision(cancelId, "cancel", bob).assertError(HttpStatusCode.NotFound, "RESERVATION_NOT_FOUND")
+        assertStoredStatus(config, cancelId, "APPROVED")
+        client.decision(cancelId, "cancel", alice).assertError(HttpStatusCode.Conflict, "PICKUP_EXPIRED")
+        assertStoredStatus(config, cancelId, "COMPLETED", deadline)
+        client.decision(cancelId, "cancel", librarian).assertError(HttpStatusCode.Conflict, "PICKUP_EXPIRED")
+
+        client.reserve(alice, reserveBook).json(HttpStatusCode.Created)
+        assertStoredStatus(config, reserveId, "COMPLETED", deadline)
+        assertStock(client.read("$books/$reserveBook", alice).json(HttpStatusCode.OK), reserved = 1, available = 0)
+
+        val updated = client.patch("$books/$stockBook") {
+            bearerAuth(librarian)
+            contentType(ContentType.Application.Json)
+            setBody("""{"totalCopies":0}""")
+        }.json(HttpStatusCode.OK)
+        assertStock(updated, reserved = 0, available = 0)
+        assertStoredStatus(config, stockId, "COMPLETED", deadline)
+
+        assertEquals(HttpStatusCode.NoContent, client.delete("$books/$archiveBook") { bearerAuth(librarian) }.status)
+        assertStoredStatus(config, archiveId, "COMPLETED", deadline)
+    }
+
+    private fun assertStoredStatus(config: DatabaseConfig, id: String, status: String, expiredAt: Instant? = null) {
+        connection(config).use { sql ->
+            sql.prepareStatement("SELECT status, closed_at, close_reason FROM reservations WHERE id = ?").use { statement ->
+                statement.setObject(1, UUID.fromString(id))
+                statement.executeQuery().use { rows ->
+                    assertTrue(rows.next())
+                    assertEquals(status, rows.getString("status"))
+                    if (expiredAt != null) {
+                        assertEquals(expiredAt, rows.getTimestamp("closed_at").toInstant())
+                        assertEquals("PICKUP_EXPIRED", rows.getString("close_reason"))
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun race(
         config: DatabaseConfig,
         bookId: String,
@@ -344,6 +502,20 @@ class ReservationPostgresTest {
         bearerAuth(token)
         contentType(ContentType.Application.Json)
         setBody("""{"bookId":"$book","requestedDurationDays":$days}""")
+    }
+
+    private suspend fun HttpClient.decision(
+        id: String,
+        action: String,
+        token: String,
+        body: String? = null,
+        bodyType: ContentType = ContentType.Application.Json,
+    ) = post("$reservations/$id/$action") {
+        bearerAuth(token)
+        if (body != null) {
+            contentType(bodyType)
+            setBody(body)
+        }
     }
 
     private suspend fun HttpClient.read(path: String, token: String) = get(path) { bearerAuth(token) }

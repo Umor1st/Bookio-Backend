@@ -53,6 +53,8 @@ internal fun Application.installApiErrors() {
                 ReservationErrorCode.ACTIVE_RESERVATION_EXISTS -> HttpStatusCode.Conflict to "An active reservation already exists."
                 ReservationErrorCode.BOOK_NOT_ACCEPTING_RESERVATIONS -> HttpStatusCode.Conflict to "The book is not accepting reservations."
                 ReservationErrorCode.NO_AVAILABLE_COPIES -> HttpStatusCode.Conflict to "There are no available copies."
+                ReservationErrorCode.INVALID_RESERVATION_STATE -> HttpStatusCode.Conflict to "The reservation cannot be changed in its current state."
+                ReservationErrorCode.PICKUP_EXPIRED -> HttpStatusCode.Conflict to "The pickup deadline has passed."
             }
             call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
         }
