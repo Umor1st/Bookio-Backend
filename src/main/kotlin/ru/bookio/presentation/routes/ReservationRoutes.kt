@@ -84,6 +84,14 @@ internal fun Application.reservationRoutes(auth: AuthService, reservations: Rese
                     Role.LIBRARIAN -> call.respond(saved.toLibrarianDto(publicOrigin))
                 }
             }
+            post("/{id}/issue") {
+                auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
+                call.respond(reservations.issue(call.reservationId()).toLibrarianDto(publicOrigin))
+            }
+            post("/{id}/complete") {
+                auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
+                call.respond(reservations.complete(call.reservationId()).toLibrarianDto(publicOrigin))
+            }
         }
     }
 }

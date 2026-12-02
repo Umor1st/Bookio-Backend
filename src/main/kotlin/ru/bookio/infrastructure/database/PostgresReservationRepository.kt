@@ -41,7 +41,13 @@ internal fun expiredPickup(now: Instant): Op<Boolean> =
         (Reservations.pickupDeadlineAt lessEq now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC))
 
 private fun expiredLoan(now: Instant): Op<Boolean> =
-    (Reservations.status eq ISSUED) and (Reservations.dueAt lessEq now.atOffset(ZoneOffset.UTC))
+    (Reservations.status eq ISSUED) and
+        (Reservations.dueAt lessEq now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC))
+
+private fun effectiveStatus(now: Instant): ExpressionWithColumnType<ReservationStatus> = Case()
+    .When(expiredPickup(now), QueryParameter(COMPLETED, Reservations.status.columnType))
+    .When(expiredLoan(now), QueryParameter(OVERDUE, Reservations.status.columnType))
+    .Else(Reservations.status)
 
 internal fun loadBookOccupancy(ids: List<Uuid>, now: Instant): Map<Uuid, BookOccupancy> {
     val count = Reservations.id.count()
@@ -94,12 +100,14 @@ class PostgresReservationRepository : ReservationRepository {
         return query.singleOrNull()?.get(Reservations.bookId)?.toJavaUuid()
     }
 
-    override fun updateDecision(reservation: Reservation) {
+    override fun updateTransition(reservation: Reservation) {
         val updated = Reservations.update({ Reservations.id eq reservation.id.toKotlinUuid() }) {
             it[status] = reservation.status
             it[approvedDurationDays] = reservation.approvedDurationDays
             it[approvedAt] = reservation.approvedAt?.atOffset(ZoneOffset.UTC)
             it[pickupDeadlineAt] = reservation.pickupDeadlineAt?.atOffset(ZoneOffset.UTC)
+            it[issuedAt] = reservation.issuedAt?.atOffset(ZoneOffset.UTC)
+            it[dueAt] = reservation.dueAt?.atOffset(ZoneOffset.UTC)
             it[closedAt] = reservation.closedAt?.atOffset(ZoneOffset.UTC)
             it[closeReason] = reservation.closeReason
             it[rejectionReason] = reservation.rejectionReason
@@ -107,8 +115,11 @@ class PostgresReservationRepository : ReservationRepository {
         check(updated == 1)
     }
 
-    override fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView? =
-        loadViews(views(studentId).andWhere { Reservations.id eq id.toKotlinUuid() }.toList(), now).singleOrNull()
+    override fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView? {
+        val status = effectiveStatus(now)
+        val rows = views(studentId, status).andWhere { Reservations.id eq id.toKotlinUuid() }.toList()
+        return loadViews(rows, status).singleOrNull()
+    }
 
     override fun list(
         studentId: UUID?,
@@ -116,24 +127,22 @@ class PostgresReservationRepository : ReservationRepository {
         page: CatalogPageRequest,
         now: Instant,
     ): CatalogPage<ReservationView> {
-        val effectiveStatus = Case()
-            .When(expiredPickup(now), QueryParameter(COMPLETED, Reservations.status.columnType))
-            .When(expiredLoan(now), QueryParameter(OVERDUE, Reservations.status.columnType))
-            .Else(Reservations.status)
-        val matches = views(studentId).andWhere { effectiveStatus inList statuses }
+        val status = effectiveStatus(now)
+        val matches = views(studentId, status).andWhere { status inList statuses }
         val total = matches.count()
         val sortDate = if (statuses.any { it.active }) Reservations.createdAt else Case()
             .When(expiredPickup(now), Reservations.pickupDeadlineAt)
             .Else(Reservations.closedAt)
         val rows = matches.orderBy(sortDate to SortOrder.DESC, Reservations.id to SortOrder.ASC)
             .limit(page.limit).offset(page.offset.toLong()).toList()
-        return CatalogPage(loadViews(rows, now), total, page)
+        return CatalogPage(loadViews(rows, status), total, page)
     }
 
-    private fun views(studentId: UUID?): Query {
+    private fun views(studentId: UUID?, status: Expression<ReservationStatus>): Query {
         val query = Reservations.join(Books, JoinType.INNER, Reservations.bookId, Books.id)
             .join(Users, JoinType.INNER, Reservations.studentId, Users.id)
             .select(Reservations.columns + listOf(
+                status,
                 Books.title, Books.coverKey, Books.archivedAt,
                 Users.lastName, Users.firstName, Users.middleName, Users.grade, Users.classLetter,
             ))
@@ -141,12 +150,12 @@ class PostgresReservationRepository : ReservationRepository {
         return query
     }
 
-    private fun loadViews(rows: List<ResultRow>, now: Instant): List<ReservationView> {
+    private fun loadViews(rows: List<ResultRow>, status: Expression<ReservationStatus>): List<ReservationView> {
         if (rows.isEmpty()) return emptyList()
         val authors = loadBookAuthors(rows.map { it[Reservations.bookId] }.distinct())
         return rows.map { row ->
             val bookId = row[Reservations.bookId]
-            val reservation = row.toReservation(now)
+            val reservation = row.toReservation(row[status])
             ReservationView(
                 reservation = reservation,
                 book = BookBrief(
@@ -161,27 +170,21 @@ class PostgresReservationRepository : ReservationRepository {
         }
     }
 
-    private fun ResultRow.toReservation(now: Instant): Reservation {
+    private fun ResultRow.toReservation(status: ReservationStatus): Reservation {
         val pickup = this[Reservations.pickupDeadlineAt]?.toInstant()
-        val due = this[Reservations.dueAt]?.toInstant()
-        val status = this[Reservations.status]
-        val expired = status == APPROVED && now >= checkNotNull(pickup)
+        val expired = this[Reservations.status] == APPROVED && status == COMPLETED
         return Reservation(
             id = this[Reservations.id].toJavaUuid(),
             studentId = this[Reservations.studentId].toJavaUuid(),
             bookId = this[Reservations.bookId].toJavaUuid(),
-            status = when {
-                expired -> COMPLETED
-                status == ISSUED && now >= checkNotNull(due) -> OVERDUE
-                else -> status
-            },
+            status = status,
             requestedDurationDays = this[Reservations.requestedDurationDays],
             createdAt = this[Reservations.createdAt].toInstant(),
             approvedDurationDays = this[Reservations.approvedDurationDays],
             approvedAt = this[Reservations.approvedAt]?.toInstant(),
             pickupDeadlineAt = pickup,
             issuedAt = this[Reservations.issuedAt]?.toInstant(),
-            dueAt = due,
+            dueAt = this[Reservations.dueAt]?.toInstant(),
             closedAt = if (expired) pickup else this[Reservations.closedAt]?.toInstant(),
             closeReason = if (expired) CloseReason.PICKUP_EXPIRED else this[Reservations.closeReason],
             rejectionReason = this[Reservations.rejectionReason],
