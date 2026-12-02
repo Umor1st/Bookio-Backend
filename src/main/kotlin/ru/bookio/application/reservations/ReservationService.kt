@@ -64,7 +64,7 @@ class ReservationService(
 
     suspend fun approve(id: UUID, durationDays: Int): ReservationView {
         if (durationDays != 14 && durationDays != 28) throw ReservationError(INVALID_DURATION)
-        return decide(id) { reservation, now ->
+        return changeStatus(id) { reservation, now ->
             reservation.requireProcessing()
             reservation.copy(
                 status = ReservationStatus.APPROVED,
@@ -80,7 +80,7 @@ class ReservationService(
         if (explanation != null && ('\u0000' in explanation || explanation.codePointCount(0, explanation.length) > 500)) {
             throw AuthError(AuthErrorCode.INVALID_DATA)
         }
-        return decide(id) { reservation, now ->
+        return changeStatus(id) { reservation, now ->
             reservation.requireProcessing()
             reservation.copy(status = ReservationStatus.REJECTED, closedAt = now, rejectionReason = explanation)
         }
@@ -88,8 +88,8 @@ class ReservationService(
 
     suspend fun cancel(id: UUID, viewerId: UUID, role: Role): ReservationView {
         val studentId = viewerId.takeIf { role == Role.STUDENT }
-        return decide(id, studentId) { reservation, now ->
-            if (reservation.closeReason == CloseReason.PICKUP_EXPIRED) throw ReservationError(PICKUP_EXPIRED)
+        return changeStatus(id, studentId) { reservation, now ->
+            reservation.requirePickupNotExpired()
             if (reservation.status != ReservationStatus.PROCESSING && reservation.status != ReservationStatus.APPROVED) {
                 throw ReservationError(INVALID_RESERVATION_STATE)
             }
@@ -101,7 +101,21 @@ class ReservationService(
         }
     }
 
-    private suspend fun decide(
+    suspend fun issue(id: UUID): ReservationView = changeStatus(id) { reservation, now ->
+        reservation.requirePickupNotExpired()
+        if (reservation.status != ReservationStatus.APPROVED) throw ReservationError(INVALID_RESERVATION_STATE)
+        val duration = Duration.ofDays(checkNotNull(reservation.approvedDurationDays).toLong())
+        reservation.copy(status = ReservationStatus.ISSUED, issuedAt = now, dueAt = now.plus(duration))
+    }
+
+    suspend fun complete(id: UUID): ReservationView = changeStatus(id) { reservation, now ->
+        if (reservation.status != ReservationStatus.ISSUED && reservation.status != ReservationStatus.OVERDUE) {
+            throw ReservationError(INVALID_RESERVATION_STATE)
+        }
+        reservation.copy(status = ReservationStatus.COMPLETED, closedAt = now, closeReason = CloseReason.RETURNED)
+    }
+
+    private suspend fun changeStatus(
         id: UUID,
         studentId: UUID? = null,
         transition: (Reservation, Instant) -> Reservation,
@@ -111,13 +125,17 @@ class ReservationService(
         }) { _, now ->
             val current = reservations.find(id, studentId, now) ?: throw ReservationError(RESERVATION_NOT_FOUND)
             val changed = transition(current.reservation, now)
-            reservations.updateDecision(changed)
+            reservations.updateTransition(changed)
             current.copy(reservation = changed)
         }
     }
 
     private fun Reservation.requireProcessing() {
         if (status != ReservationStatus.PROCESSING) throw ReservationError(INVALID_RESERVATION_STATE)
+    }
+
+    private fun Reservation.requirePickupNotExpired() {
+        if (closeReason == CloseReason.PICKUP_EXPIRED) throw ReservationError(PICKUP_EXPIRED)
     }
 
     private suspend fun list(studentId: UUID?, statuses: Set<ReservationStatus>, page: CatalogPageRequest) =

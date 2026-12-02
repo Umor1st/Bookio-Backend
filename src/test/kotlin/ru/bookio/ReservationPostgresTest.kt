@@ -9,6 +9,7 @@ import io.ktor.server.testing.testApplication
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -401,16 +402,143 @@ class ReservationPostgresTest {
         assertStoredStatus(config, archiveId, "COMPLETED", deadline)
     }
 
-    private fun assertStoredStatus(config: DatabaseConfig, id: String, status: String, expiredAt: Instant? = null) {
+    @Test
+    fun issueRespectsPickupDeadlineAndReturnReleasesBorrowedCopy() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val earlyBook = client.createBook(librarian)
+        val lateBook = client.createBook(librarian)
+        val earlyId = client.reserve(alice, earlyBook).json(HttpStatusCode.Created).text("id")
+        val lateId = client.reserve(alice, lateBook).json(HttpStatusCode.Created).text("id")
+
+        for (action in listOf("issue", "complete")) {
+            client.post("$reservations/$earlyId/$action").assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+            client.decision(earlyId, action, alice).assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+            client.decision(UUID.randomUUID().toString(), action, librarian)
+                .assertError(HttpStatusCode.NotFound, "RESERVATION_NOT_FOUND")
+            client.decision(earlyId, action, librarian)
+                .assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+        }
+
+        val approved = client.decision(earlyId, "approve", librarian, """{"approvedDurationDays":28}""")
+            .json(HttpStatusCode.OK)
+        client.decision(lateId, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        val deadline = Instant.parse(approved.text("pickupDeadlineAt"))
+        clock.now = deadline.minusNanos(1)
+        val issued = client.decision(earlyId, "issue", librarian).json(HttpStatusCode.OK)
+        val issuedAt = deadline.minusNanos(1_000)
+        assertEquals("ISSUED", issued.text("status"))
+        assertEquals(14, issued.int("requestedDurationDays"))
+        assertEquals(28, issued.int("approvedDurationDays"))
+        assertEquals(issuedAt.toString(), issued.text("issuedAt"))
+        assertEquals(issuedAt.plus(Duration.ofDays(28)).toString(), issued.text("dueAt"))
+        assertEquals(approved["pickupDeadlineAt"], issued["pickupDeadlineAt"])
+        assertTrue("student" in issued)
+        assertEquals(issued, client.read("$reservations/$earlyId", librarian).json(HttpStatusCode.OK))
+        assertStock(client.read("$books/$earlyBook", alice).json(HttpStatusCode.OK), 0, 0, borrowed = 1)
+
+        clock.now = deadline
+        assertStoredStatus(config, lateId, "APPROVED")
+        client.decision(lateId, "issue", librarian).assertError(HttpStatusCode.Conflict, "PICKUP_EXPIRED")
+        assertStoredStatus(config, lateId, "COMPLETED", deadline)
+        clock.now = deadline.plusSeconds(1)
+        client.decision(lateId, "issue", librarian).assertError(HttpStatusCode.Conflict, "PICKUP_EXPIRED")
+        assertStoredStatus(config, lateId, "COMPLETED", deadline)
+        assertStock(client.read("$books/$lateBook", alice).json(HttpStatusCode.OK), 0, 1)
+        client.decision(earlyId, "issue", librarian).assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+
+        val returnedAt = clock.instant()
+        val returned = client.decision(earlyId, "complete", librarian).json(HttpStatusCode.OK)
+        assertEquals("COMPLETED", returned.text("status"))
+        assertEquals("RETURNED", returned.text("closeReason"))
+        assertEquals(returnedAt.toString(), returned.text("closedAt"))
+        assertEquals(issued["issuedAt"], returned["issuedAt"])
+        assertEquals(issued["dueAt"], returned["dueAt"])
+        assertStock(client.read("$books/$earlyBook", alice).json(HttpStatusCode.OK), 0, 1)
+        clock.now = returnedAt.plusSeconds(1)
+        client.decision(earlyId, "complete", librarian)
+            .assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
+        assertStoredStatus(config, earlyId, "COMPLETED", returnedAt, "RETURNED")
+    }
+
+    @Test
+    fun exactDueDateBlocksNewReservationsUntilBothOverdueBooksAreReturned() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val loans = List(2) {
+            val book = client.createBook(librarian)
+            val id = client.reserve(alice, book, 28).json(HttpStatusCode.Created).text("id")
+            client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+            book to id
+        }
+        val issuedAt = clock.instant().plusSeconds(3600)
+        val dueAt = issuedAt.plus(Duration.ofDays(14))
+        clock.now = issuedAt
+        for ((_, id) in loans) {
+            val issued = client.decision(id, "issue", librarian).json(HttpStatusCode.OK)
+            assertEquals(issuedAt.toString(), issued.text("issuedAt"))
+            assertEquals(dueAt.toString(), issued.text("dueAt"))
+        }
+
+        clock.now = dueAt.minusNanos(1)
+        val alreadyApproved = client.createBook(librarian)
+        val approvedId = client.reserve(alice, alreadyApproved).json(HttpStatusCode.Created).text("id")
+        client.decision(approvedId, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        val nextBook = client.createBook(librarian)
+        assertTrue(client.read("$reservations?status=OVERDUE", librarian).json(HttpStatusCode.OK).ids().isEmpty())
+        assertEquals(loans.map { it.second }.toSet(),
+            client.read("$reservations?status=ISSUED", librarian).json(HttpStatusCode.OK).ids().toSet())
+
+        clock.now = dueAt
+        for ((book, id) in loans) {
+            assertStoredStatus(config, id, "ISSUED")
+            assertEquals("OVERDUE", client.read("$reservations/$id", alice).json(HttpStatusCode.OK).text("status"))
+            assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), 0, 0, borrowed = 1)
+        }
+        assertEquals(loans.map { it.second }.toSet(),
+            client.read("$reservations?status=OVERDUE", librarian).json(HttpStatusCode.OK).ids().toSet())
+        assertTrue(client.read("$reservations?status=ISSUED", librarian).json(HttpStatusCode.OK).ids().isEmpty())
+        client.reserve(alice, nextBook).assertError(HttpStatusCode.Conflict, "OVERDUE_BLOCK")
+        assertEquals("ISSUED", client.decision(approvedId, "issue", librarian).json(HttpStatusCode.OK).text("status"))
+
+        val (lastBook, lastId) = loans.last()
+        // Exercise both the effective and the stored OVERDUE states without a running scheduler.
+        connection(config).use { sql ->
+            sql.prepareStatement("UPDATE reservations SET status = 'OVERDUE' WHERE id = ?").use { statement ->
+                statement.setObject(1, UUID.fromString(lastId))
+                assertEquals(1, statement.executeUpdate())
+            }
+        }
+        val (firstBook, firstId) = loans.first()
+        clock.now = dueAt.plusSeconds(60)
+        client.decision(firstId, "complete", librarian).json(HttpStatusCode.OK)
+        assertStoredStatus(config, firstId, "COMPLETED", clock.instant(), "RETURNED")
+        assertStock(client.read("$books/$firstBook", alice).json(HttpStatusCode.OK), 0, 1)
+        client.reserve(alice, nextBook).assertError(HttpStatusCode.Conflict, "OVERDUE_BLOCK")
+
+        clock.now = dueAt.plusSeconds(120)
+        client.decision(lastId, "complete", librarian).json(HttpStatusCode.OK)
+        assertStoredStatus(config, lastId, "COMPLETED", clock.instant(), "RETURNED")
+        assertStock(client.read("$books/$lastBook", alice).json(HttpStatusCode.OK), 0, 1)
+        client.reserve(alice, nextBook).json(HttpStatusCode.Created)
+    }
+
+    private fun assertStoredStatus(
+        config: DatabaseConfig,
+        id: String,
+        status: String,
+        closedAt: Instant? = null,
+        reason: String = "PICKUP_EXPIRED",
+    ) {
         connection(config).use { sql ->
             sql.prepareStatement("SELECT status, closed_at, close_reason FROM reservations WHERE id = ?").use { statement ->
                 statement.setObject(1, UUID.fromString(id))
                 statement.executeQuery().use { rows ->
                     assertTrue(rows.next())
                     assertEquals(status, rows.getString("status"))
-                    if (expiredAt != null) {
-                        assertEquals(expiredAt, rows.getTimestamp("closed_at").toInstant())
-                        assertEquals("PICKUP_EXPIRED", rows.getString("close_reason"))
+                    if (closedAt != null) {
+                        assertEquals(closedAt, rows.getTimestamp("closed_at").toInstant())
+                        assertEquals(reason, rows.getString("close_reason"))
                     }
                 }
             }
@@ -530,11 +658,11 @@ class ReservationPostgresTest {
         assertEquals(code, json(expectedStatus).getValue("error").jsonObject.text("code"))
     }
 
-    private fun assertStock(book: JsonObject, reserved: Int, available: Int) {
+    private fun assertStock(book: JsonObject, reserved: Int, available: Int, borrowed: Int = 0) {
         assertEquals(reserved, book.int("reservedCopies"))
-        assertEquals(0, book.int("borrowedCopies"))
+        assertEquals(borrowed, book.int("borrowedCopies"))
         assertEquals(available, book.int("availableCopies"))
-        assertEquals(reserved + available, book.int("totalCopies"))
+        assertEquals(reserved + borrowed + available, book.int("totalCopies"))
     }
 
     private fun JsonObject.ids() = getValue("items").jsonArray.map { it.jsonObject.text("id") }
