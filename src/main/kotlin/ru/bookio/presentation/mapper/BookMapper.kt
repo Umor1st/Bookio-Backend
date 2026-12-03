@@ -29,7 +29,7 @@ internal fun Book.toSummaryDto(publicOrigin: String) = BookSummaryDto(
     borrowedCopies = occupancy.borrowed,
 )
 
-internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
+internal fun Book.toDetailDto(publicOrigin: String, isFavorite: Boolean = false) = BookDetailDto(
     id = id.toString(),
     title = fields.title,
     authors = fields.authors,
@@ -48,6 +48,7 @@ internal fun Book.toDetailDto(publicOrigin: String) = BookDetailDto(
     archivedAt = archivedAt?.toString(),
     createdAt = createdAt.toString(),
     updatedAt = updatedAt.toString(),
+    isFavorite = isFavorite,
 )
 
 internal fun coverUrl(key: String?, publicOrigin: String) = key?.let { "$publicOrigin$PUBLIC_COVERS_PATH/$it" }

@@ -62,7 +62,8 @@ class BookCatalogPostgresTest {
         students.decide(rejected.user.id, StudentApprovalDecision.REJECT)
 
         testApplication {
-            application { configureServer(auth, books = BookService(PostgresBookRepository(db.database), clock)) }
+            val repository = PostgresBookRepository(db.database)
+            application { configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock)) }
             for (path in listOf(books, "$books/${UUID.randomUUID()}", genres)) {
                 client.get(path).error(HttpStatusCode.Unauthorized, "INVALID_SESSION")
                 for (token in listOf(pending.token, rejected.token)) {
@@ -205,7 +206,8 @@ class BookCatalogPostgresTest {
     fun equivalentIsbnsCannotBeCreatedConcurrently() = withCatalog { db, auth, _ ->
         val librarian = auth.login("librarian", "password").token
         testApplication {
-            application { configureServer(auth, books = BookService(PostgresBookRepository(db.database), clock)) }
+            val repository = PostgresBookRepository(db.database)
+            application { configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock)) }
             val results = coroutineScope {
                 listOf("0-306-40615-2", "9780306406157").map { isbn ->
                     async { client.create(librarian, bookInput(isbn = isbn)) }
@@ -229,7 +231,10 @@ class BookCatalogPostgresTest {
         val covers = BookCoverService(repository, FileBookCoverStorage(coverDirectory), encoder, clock)
 
         testApplication {
-            application { configureServer(auth, books = BookService(repository, clock), covers = covers, publicOrigin = origin) }
+            application {
+                configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock),
+                    covers = covers, publicOrigin = origin)
+            }
             val id = client.create(librarian, bookInput()).json(HttpStatusCode.Created).text("id")
             val path = "$books/$id"
             val png = image("png", 2000, 1500)

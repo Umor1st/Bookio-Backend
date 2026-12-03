@@ -28,7 +28,8 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService, cover
             route("/{id}") {
                 get {
                     val user = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
-                    call.respond(books.get(call.bookId(), user.role).toDetailDto(publicOrigin))
+                    val detail = books.get(call.bookId(), user)
+                    call.respond(detail.book.toDetailDto(publicOrigin, detail.isFavorite))
                 }
                 patch {
                     auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)

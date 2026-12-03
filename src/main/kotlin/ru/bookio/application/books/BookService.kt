@@ -9,9 +9,16 @@ import kotlinx.coroutines.withContext
 import ru.bookio.domain.error.*
 import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.BookRepository
+import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.IsbnWriteConflict
 
-class BookService(private val repository: BookRepository, private val clock: Clock) {
+data class BookDetail(val book: Book, val isFavorite: Boolean)
+
+class BookService(
+    private val repository: BookRepository,
+    private val favorites: FavoriteRepository,
+    private val clock: Clock,
+) {
     private val dbDispatcher = Dispatchers.IO.limitedParallelism(5)
     private val bookWrite = BookWrite(repository, clock)
 
@@ -33,11 +40,12 @@ class BookService(private val repository: BookRepository, private val clock: Clo
         repository.transaction(readOnly = true) { repository.listGenres(page) }
     }
 
-    suspend fun get(id: UUID, role: Role): Book = withContext(dbDispatcher) {
+    suspend fun get(id: UUID, viewer: User): BookDetail = withContext(dbDispatcher) {
         repository.transaction(readOnly = true) {
             val book = repository.find(id, clock.instant()) ?: throw BookNotFound()
-            if (book.archivedAt != null && role != Role.LIBRARIAN) throw BookNotFound()
-            book
+            if (book.archivedAt != null && viewer.role != Role.LIBRARIAN) throw BookNotFound()
+            val isFavorite = viewer.role == Role.STUDENT && id in favorites.findBookIds(viewer.id, listOf(id))
+            BookDetail(book, isFavorite)
         }
     }
 

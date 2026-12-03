@@ -22,6 +22,7 @@ import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
 import ru.bookio.application.books.BookService
+import ru.bookio.application.favorites.FavoriteService
 import ru.bookio.application.reservations.ReservationService
 import ru.bookio.application.students.StudentApprovalDecision
 import ru.bookio.application.students.StudentService
@@ -40,6 +41,122 @@ class ReservationPostgresTest {
     }
     private val books = "/api/v1/books"
     private val reservations = "/api/v1/reservations"
+    private val favorites = "/api/v1/favorites"
+
+    @Test
+    fun favoriteLifecyclePreservesStudentHistoryAndIsolation() = withServer { _, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val bob = activeToken(auth, students, "bob")
+        val pending = auth.register(registration("pending")).token
+        val book = client.createBook(librarian)
+        val bookPath = "$books/$book"
+        val favoritePath = "$favorites/$book"
+
+        client.get(favorites).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.read(favorites, librarian).assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.put(favoritePath) { bearerAuth(pending) }.assertError(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+        client.delete(favoritePath) { bearerAuth(librarian) }.assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.read("$favorites?limit=0", alice).assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        val unknownPath = "$favorites/${UUID.randomUUID()}"
+        client.put(unknownPath) { bearerAuth(alice) }.assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        client.delete(unknownPath) { bearerAuth(alice) }.assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        client.put("$favorites/invalid") { bearerAuth(alice) }.assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+
+        repeat(2) { client.put(favoritePath) { bearerAuth(alice) }.assertNoContent() }
+        client.delete(favoritePath) { bearerAuth(bob) }.assertNoContent()
+        assertEquals(listOf(book), client.read(favorites, alice).json(HttpStatusCode.OK).ids())
+        assertTrue(client.read(favorites, bob).json(HttpStatusCode.OK).ids().isEmpty())
+        assertEquals(JsonPrimitive(true), client.read(bookPath, alice).json(HttpStatusCode.OK)["isFavorite"])
+        for (token in listOf(bob, librarian)) {
+            assertEquals(JsonPrimitive(false), client.read(bookPath, token).json(HttpStatusCode.OK)["isFavorite"])
+        }
+        client.put(favoritePath) { bearerAuth(bob) }.assertNoContent()
+
+        val created = client.reserve(alice, book).json(HttpStatusCode.Created)
+        val reservationId = created.text("id")
+        val reservationPath = "$reservations/$reservationId"
+        assertEquals(JsonPrimitive(true), created["isFavorite"])
+        assertEquals(JsonPrimitive(true), client.read("$reservations/my", alice).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject["isFavorite"])
+        assertEquals(JsonPrimitive(true), client.post("$reservationPath/cancel") { bearerAuth(alice) }
+            .json(HttpStatusCode.OK)["isFavorite"])
+        assertFalse("isFavorite" in client.read(reservationPath, librarian).json(HttpStatusCode.OK))
+
+        client.delete(bookPath) { bearerAuth(librarian) }.assertNoContent()
+        client.read(bookPath, alice).assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        for (token in listOf(alice, bob)) {
+            val hidden = client.read(favorites, token).json(HttpStatusCode.OK)
+            assertTrue(hidden.ids().isEmpty())
+            assertEquals(0, hidden.int("total"))
+        }
+        val history = client.read("$reservations/my?group=completed", alice).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), history.getValue("book").jsonObject["archived"])
+        assertEquals(JsonPrimitive(true), history["isFavorite"])
+        assertEquals(JsonPrimitive(true), client.read(reservationPath, alice).json(HttpStatusCode.OK)["isFavorite"])
+        client.put(favoritePath) { bearerAuth(alice) }.assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        repeat(2) { client.delete(favoritePath) { bearerAuth(alice) }.assertNoContent() }
+        assertEquals(JsonPrimitive(false), client.read(reservationPath, alice).json(HttpStatusCode.OK)["isFavorite"])
+
+        client.post("$bookPath/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK)
+        assertTrue(client.read(favorites, alice).json(HttpStatusCode.OK).ids().isEmpty())
+        val restored = client.read(favorites, bob).json(HttpStatusCode.OK).getValue("items").jsonArray.single().jsonObject
+        assertEquals(book, restored.text("id"))
+        assertEquals(JsonPrimitive(false), restored["acceptingReservations"])
+    }
+
+    @Test
+    fun favoritePagesSortByBookCreationThenUuid() = withServer { _, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val student = activeToken(auth, students, "student")
+        val older = client.createBook(librarian)
+        clock.now = clock.now.plusSeconds(1)
+        val newer = List(3) { client.createBook(librarian) }.sorted()
+        val expected = newer + older
+        for (book in expected.reversed()) {
+            client.put("$favorites/$book") { bearerAuth(student) }.assertNoContent()
+        }
+        val full = client.read(favorites, student).json(HttpStatusCode.OK)
+        assertEquals(expected, full.ids())
+        assertEquals(20, full.int("limit"))
+        for (offset in listOf(0, 2, 4)) {
+            val page = client.read("$favorites?limit=2&offset=$offset", student).json(HttpStatusCode.OK)
+            assertEquals(expected.drop(offset).take(2), page.ids())
+            assertEquals(expected.size, page.int("total"))
+            assertEquals(2, page.int("limit"))
+            assertEquals(offset, page.int("offset"))
+        }
+
+        client.delete("$books/${newer.first()}") { bearerAuth(librarian) }.assertNoContent()
+        val filtered = client.read("$favorites?limit=2", student).json(HttpStatusCode.OK)
+        assertEquals(expected.drop(1).take(2), filtered.ids())
+        assertEquals(3, filtered.int("total"))
+    }
+
+    @Test
+    fun addingFavoriteAndArchivingUseTheSameBookLock() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val student = activeToken(auth, students, "student")
+        val book = client.createBook(librarian)
+        val (added, archived) = race(
+            config,
+            book,
+            { client.put("$favorites/$book") { bearerAuth(student) } },
+            { client.delete("$books/$book") { bearerAuth(librarian) } },
+        )
+        archived.assertNoContent()
+        val addedBeforeArchive = added.status == HttpStatusCode.NoContent
+        if (addedBeforeArchive) added.assertNoContent()
+        else added.assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        assertTrue(client.read(favorites, student).json(HttpStatusCode.OK).ids().isEmpty())
+
+        client.post("$books/$book/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK)
+        assertEquals(
+            if (addedBeforeArchive) listOf(book) else emptyList(),
+            client.read(favorites, student).json(HttpStatusCode.OK).ids(),
+        )
+    }
 
     @Test
     fun rolesOwnershipSchemasAndPagination() = withServer { _, auth, students ->
@@ -626,10 +743,14 @@ class ReservationPostgresTest {
                 val auth = AuthService(repository, passwords, SecureTokens(), clock)
                 val students = StudentService(repository, clock)
                 val bookRepository = PostgresBookRepository(db.database)
+                val favoriteRepository = PostgresFavoriteRepository(bookRepository)
                 testApplication {
                     application {
-                        configureServer(auth, students = students, books = BookService(bookRepository, clock),
-                            reservations = ReservationService(bookRepository, PostgresReservationRepository(), clock))
+                        configureServer(
+                            auth, students = students, books = BookService(bookRepository, favoriteRepository, clock),
+                            reservations = ReservationService(bookRepository, PostgresReservationRepository(favoriteRepository), clock),
+                            favorites = FavoriteService(bookRepository, favoriteRepository, clock),
+                        )
                     }
                     startApplication()
                     block(config, auth, students)
@@ -684,6 +805,12 @@ class ReservationPostgresTest {
 
     private suspend fun HttpResponse.assertError(expectedStatus: HttpStatusCode, code: String) {
         assertEquals(code, json(expectedStatus).getValue("error").jsonObject.text("code"))
+    }
+
+    private suspend fun HttpResponse.assertNoContent() {
+        val body = bodyAsText()
+        assertEquals(HttpStatusCode.NoContent, status, body)
+        assertEquals("", body)
     }
 
     private fun assertStock(book: JsonObject, reserved: Int, available: Int, borrowed: Int = 0) {

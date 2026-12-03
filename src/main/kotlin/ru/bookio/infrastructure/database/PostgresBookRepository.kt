@@ -103,6 +103,10 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
     override fun find(id: UUID, now: Instant): Book? =
         loadBooks(Books.selectAll().where { Books.id eq id.toKotlinUuid() }.toList(), now).singleOrNull()
 
+    override fun isArchived(id: UUID): Boolean? =
+        Books.select(Books.archivedAt).where { Books.id eq id.toKotlinUuid() }
+            .singleOrNull()?.let { it[Books.archivedAt] != null }
+
     override fun lock(id: UUID): Boolean =
         Books.select(Books.id).where { Books.id eq id.toKotlinUuid() }.forUpdate().singleOrNull() != null
 
@@ -189,7 +193,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         }
     }
 
-    private fun loadBooks(rows: List<ResultRow>, now: Instant): List<Book> {
+    internal fun loadBooks(rows: List<ResultRow>, now: Instant): List<Book> {
         if (rows.isEmpty()) return emptyList()
         val ids = rows.map { it[Books.id] }
         val authors = loadBookAuthors(ids)

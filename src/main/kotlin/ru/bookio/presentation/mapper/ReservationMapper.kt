@@ -21,6 +21,7 @@ internal fun ReservationView.toStudentDto(publicOrigin: String) = reservation.ru
         closeReason = closeReason?.name,
         book = this@toStudentDto.book.toDto(publicOrigin),
         rejectionReason = rejectionReason,
+        isFavorite = this@toStudentDto.isFavorite,
     )
 }
 

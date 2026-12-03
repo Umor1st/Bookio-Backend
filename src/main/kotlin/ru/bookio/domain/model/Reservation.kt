@@ -43,7 +43,12 @@ data class StudentBrief(
     val classLetter: String,
 )
 
-data class ReservationView(val reservation: Reservation, val book: BookBrief, val student: StudentBrief)
+data class ReservationView(
+    val reservation: Reservation,
+    val book: BookBrief,
+    val student: StudentBrief,
+    val isFavorite: Boolean,
+)
 
 data class BookOccupancy(val reserved: Int = 0, val borrowed: Int = 0) {
     val committed: Int get() = reserved + borrowed

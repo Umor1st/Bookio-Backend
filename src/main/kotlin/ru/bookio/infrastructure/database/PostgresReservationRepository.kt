@@ -14,6 +14,7 @@ import org.postgresql.util.PSQLException
 import ru.bookio.domain.model.*
 import ru.bookio.domain.model.ReservationStatus.*
 import ru.bookio.domain.repository.ActiveReservationWriteConflict
+import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.ReservationRepository
 
 private val reservedStatuses = listOf(PROCESSING, APPROVED)
@@ -64,7 +65,7 @@ internal fun loadBookOccupancy(ids: List<Uuid>, now: Instant): Map<Uuid, BookOcc
         }
 }
 
-class PostgresReservationRepository : ReservationRepository {
+class PostgresReservationRepository(private val favorites: FavoriteRepository) : ReservationRepository {
     override fun hasOverdue(studentId: UUID, now: Instant): Boolean =
         !Reservations.select(Reservations.id).where {
             (Reservations.studentId eq studentId.toKotlinUuid()) and overdueLoan(now)
@@ -119,7 +120,7 @@ class PostgresReservationRepository : ReservationRepository {
     override fun find(id: UUID, studentId: UUID?, now: Instant): ReservationView? {
         val status = effectiveStatus(now)
         val rows = views(studentId, status).andWhere { Reservations.id eq id.toKotlinUuid() }.toList()
-        return loadViews(rows, status).singleOrNull()
+        return loadViews(rows, status, studentId).singleOrNull()
     }
 
     override fun list(
@@ -136,7 +137,7 @@ class PostgresReservationRepository : ReservationRepository {
             .Else(Reservations.closedAt)
         val rows = matches.orderBy(sortDate to SortOrder.DESC, Reservations.id to SortOrder.ASC)
             .limit(page.limit).offset(page.offset.toLong()).toList()
-        return CatalogPage(loadViews(rows, status), total, page)
+        return CatalogPage(loadViews(rows, status, studentId), total, page)
     }
 
     private fun views(studentId: UUID?, status: Expression<ReservationStatus>): Query {
@@ -151,9 +152,15 @@ class PostgresReservationRepository : ReservationRepository {
         return query
     }
 
-    private fun loadViews(rows: List<ResultRow>, status: Expression<ReservationStatus>): List<ReservationView> {
+    private fun loadViews(
+        rows: List<ResultRow>,
+        status: Expression<ReservationStatus>,
+        studentId: UUID?,
+    ): List<ReservationView> {
         if (rows.isEmpty()) return emptyList()
-        val authors = loadBookAuthors(rows.map { it[Reservations.bookId] }.distinct())
+        val bookIds = rows.map { it[Reservations.bookId] }.distinct()
+        val authors = loadBookAuthors(bookIds)
+        val favoriteIds = studentId?.let { favorites.findBookIds(it, bookIds.map(Uuid::toJavaUuid)) }.orEmpty()
         return rows.map { row ->
             val bookId = row[Reservations.bookId]
             val reservation = row.toReservation(row[status])
@@ -167,6 +174,7 @@ class PostgresReservationRepository : ReservationRepository {
                     reservation.studentId, row[Users.lastName], row[Users.firstName], row[Users.middleName],
                     checkNotNull(row[Users.grade]).toInt(), checkNotNull(row[Users.classLetter]),
                 ),
+                isFavorite = reservation.bookId in favoriteIds,
             )
         }
     }
