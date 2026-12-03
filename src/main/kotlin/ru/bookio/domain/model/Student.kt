@@ -15,3 +15,11 @@ data class Student(
 )
 
 data class StudentPage(val items: List<Student>, val total: Long, val limit: Int, val offset: Int)
+
+data class StudentQuery(
+    val status: AccountStatus?,
+    val grade: Int?,
+    val classLetter: String?,
+    val overdueOnly: Boolean,
+    val page: CatalogPageRequest,
+)

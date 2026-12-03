@@ -27,7 +27,7 @@ class AuthService(private val repository: AuthRepository, private val passwords:
         val first = AuthInputRules.name(input.firstName)
         val middle = AuthInputRules.middleName(input.middleName)
         val letter = AuthInputRules.field(input.classLetter, 5)
-        if (input.grade !in 1..11) AuthInputRules.invalid()
+        AuthInputRules.requireGrade(input.grade)
         val hash = withContext(passwordDispatcher) { passwords.hash(input.password) }
         return withContext(dbDispatcher) { repository.transaction {
             val existing = repository.findUser(login, true)
