@@ -46,7 +46,7 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
         return query.singleOrNull()?.let(::row)
     }
 
-    private fun studentRow(row: ResultRow) = Student(
+    private fun studentRow(row: ResultRow, hasOverdue: Expression<Boolean>) = Student(
         id = row[Users.id].toJavaUuid(),
         login = row[Users.login],
         lastName = row[Users.lastName],
@@ -55,33 +55,58 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
         grade = checkNotNull(row[Users.grade]).toInt(),
         classLetter = checkNotNull(row[Users.classLetter]),
         status = AccountStatus.valueOf(row[Users.status]),
-        hasOverdue = false,
+        hasOverdue = row[hasOverdue],
     )
 
-    private fun students() = Users.select(
+    private fun studentOverdue(now: Instant) = exists(Reservations.select(Reservations.id).where {
+        (Reservations.studentId eq Users.id) and overdueLoan(now)
+    })
+
+    private fun students(hasOverdue: Expression<Boolean>) = Users.select(
         Users.id, Users.login, Users.lastName, Users.firstName, Users.middleName,
-        Users.grade, Users.classLetter, Users.status,
+        Users.grade, Users.classLetter, Users.status, hasOverdue,
     ).where { Users.role eq Role.STUDENT.name }
 
-    override fun listStudents(status: AccountStatus?, limit: Int, offset: Int): StudentPage =
+    override fun listStudents(query: StudentQuery, now: Instant): StudentPage =
         transaction(db = database, transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
-            val query = students()
-            if (status != null) query.andWhere { Users.status eq status.name }
-            val total = query.count()
-            val items = query.orderBy(
+            val hasOverdue = studentOverdue(now)
+            val matches = students(hasOverdue)
+            query.status?.let { status -> matches.andWhere { Users.status eq status.name } }
+            query.grade?.let { grade -> matches.andWhere { Users.grade eq grade.toShort() } }
+            query.classLetter?.let { letter ->
+                matches.andWhere { Users.classLetter.lowerCase() eq stringParam(letter).lowerCase() }
+            }
+            if (query.overdueOnly) matches.andWhere { hasOverdue }
+            val total = matches.count()
+            val (limit, offset) = query.page
+            val items = matches.orderBy(
                 Users.grade to SortOrder.ASC,
                 Users.classLetter.lowerCase() to SortOrder.ASC,
                 Users.lastName.lowerCase() to SortOrder.ASC,
                 Users.firstName.lowerCase() to SortOrder.ASC,
                 Users.id to SortOrder.ASC,
-            ).limit(limit).offset(offset.toLong()).map(::studentRow)
+            ).limit(limit).offset(offset.toLong()).map { studentRow(it, hasOverdue) }
             StudentPage(items, total, limit, offset)
         }
 
-    override fun findStudentForUpdate(id: UUID): Student? = students()
-        .andWhere { Users.id eq id.toKotlinUuid() }
-        .forUpdate()
-        .singleOrNull()?.let(::studentRow)
+    override fun findStudent(id: UUID, now: Instant, lock: Boolean): Student? {
+        val hasOverdue = studentOverdue(now)
+        val query = students(hasOverdue).andWhere { Users.id eq id.toKotlinUuid() }
+        if (lock) query.forUpdate()
+        return query.singleOrNull()?.let { studentRow(it, hasOverdue) }
+    }
+
+    override fun updateStudentProfile(student: Student, now: Instant) {
+        val updated = Users.update({ (Users.id eq student.id.toKotlinUuid()) and (Users.role eq Role.STUDENT.name) }) {
+            it[lastName] = student.lastName
+            it[firstName] = student.firstName
+            it[middleName] = student.middleName
+            it[grade] = student.grade.toShort()
+            it[classLetter] = student.classLetter
+            it[updatedAt] = now
+        }
+        check(updated == 1)
+    }
 
     override fun updateStudentStatus(id: UUID, status: AccountStatus, now: Instant) {
         val updated = Users.update({ (Users.id eq id.toKotlinUuid()) and (Users.role eq Role.STUDENT.name) }) {

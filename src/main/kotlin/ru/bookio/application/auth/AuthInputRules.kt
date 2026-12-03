@@ -23,5 +23,9 @@ internal object AuthInputRules {
 
     fun middleName(value: String?): String? = value?.trim()?.takeIf { it.isNotEmpty() }?.let(::name)
 
+    fun requireGrade(value: Int) {
+        if (value !in 1..11) invalid()
+    }
+
     fun field(value: String, max: Int): String = value.trim().also { if (it.length !in 1..max) invalid() }
 }

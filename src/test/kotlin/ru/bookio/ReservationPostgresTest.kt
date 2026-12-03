@@ -465,6 +465,11 @@ class ReservationPostgresTest {
     fun exactDueDateBlocksNewReservationsUntilBothOverdueBooksAreReturned() = withServer { config, auth, students ->
         val librarian = auth.login("librarian", "password").token
         val alice = activeToken(auth, students, "alice")
+        val studentId = auth.me(alice).id.toString()
+        val studentPath = "/api/v1/students/$studentId"
+        val overdueStudents = "/api/v1/students?overdueOnly=true"
+        val otherStudent = auth.register(registration("otherstudent").copy(classLetter = "а"))
+        students.decide(otherStudent.user.id, StudentApprovalDecision.APPROVE)
         val loans = List(2) {
             val book = client.createBook(librarian)
             val id = client.reserve(alice, book, 28).json(HttpStatusCode.Created).text("id")
@@ -488,6 +493,8 @@ class ReservationPostgresTest {
         assertTrue(client.read("$reservations?status=OVERDUE", librarian).json(HttpStatusCode.OK).ids().isEmpty())
         assertEquals(loans.map { it.second }.toSet(),
             client.read("$reservations?status=ISSUED", librarian).json(HttpStatusCode.OK).ids().toSet())
+        assertEquals(JsonPrimitive(false), client.read(studentPath, librarian).json(HttpStatusCode.OK)["hasOverdue"])
+        assertTrue(client.read(overdueStudents, librarian).json(HttpStatusCode.OK).ids().isEmpty())
 
         clock.now = dueAt
         for ((book, id) in loans) {
@@ -497,6 +504,24 @@ class ReservationPostgresTest {
         }
         assertEquals(loans.map { it.second }.toSet(),
             client.read("$reservations?status=OVERDUE", librarian).json(HttpStatusCode.OK).ids().toSet())
+        val debtors = client.get(overdueStudents) {
+            bearerAuth(librarian)
+            parameter("grade", 5)
+            parameter("classLetter", "а")
+            parameter("accountStatus", "ACTIVE")
+        }.json(HttpStatusCode.OK)
+        assertEquals(1, debtors.int("total"))
+        val debtor = debtors.getValue("items").jsonArray.single().jsonObject
+        assertEquals(studentId, debtor.text("id"))
+        assertEquals(JsonPrimitive(true), debtor["hasOverdue"])
+        assertEquals(debtor, client.read(studentPath, librarian).json(HttpStatusCode.OK))
+        val allStudents = client.read("/api/v1/students?overdueOnly=false", librarian).json(HttpStatusCode.OK)
+        assertEquals(setOf(studentId, otherStudent.user.id.toString()), allStudents.ids().toSet())
+        assertEquals(debtor, client.patch(studentPath) {
+            bearerAuth(librarian)
+            contentType(ContentType.Application.Json)
+            setBody("""{"grade":5}""")
+        }.json(HttpStatusCode.OK))
         assertTrue(client.read("$reservations?status=ISSUED", librarian).json(HttpStatusCode.OK).ids().isEmpty())
         client.reserve(alice, nextBook).assertError(HttpStatusCode.Conflict, "OVERDUE_BLOCK")
         assertEquals("ISSUED", client.decision(approvedId, "issue", librarian).json(HttpStatusCode.OK).text("status"))
@@ -514,12 +539,15 @@ class ReservationPostgresTest {
         client.decision(firstId, "complete", librarian).json(HttpStatusCode.OK)
         assertStoredStatus(config, firstId, "COMPLETED", clock.instant(), "RETURNED")
         assertStock(client.read("$books/$firstBook", alice).json(HttpStatusCode.OK), 0, 1)
+        assertEquals(listOf(studentId), client.read(overdueStudents, librarian).json(HttpStatusCode.OK).ids())
         client.reserve(alice, nextBook).assertError(HttpStatusCode.Conflict, "OVERDUE_BLOCK")
 
         clock.now = dueAt.plusSeconds(120)
         client.decision(lastId, "complete", librarian).json(HttpStatusCode.OK)
         assertStoredStatus(config, lastId, "COMPLETED", clock.instant(), "RETURNED")
         assertStock(client.read("$books/$lastBook", alice).json(HttpStatusCode.OK), 0, 1)
+        assertEquals(JsonPrimitive(false), client.read(studentPath, librarian).json(HttpStatusCode.OK)["hasOverdue"])
+        assertTrue(client.read(overdueStudents, librarian).json(HttpStatusCode.OK).ids().isEmpty())
         client.reserve(alice, nextBook).json(HttpStatusCode.Created)
     }
 
@@ -600,7 +628,7 @@ class ReservationPostgresTest {
                 val bookRepository = PostgresBookRepository(db.database)
                 testApplication {
                     application {
-                        configureServer(auth, books = BookService(bookRepository, clock),
+                        configureServer(auth, students = students, books = BookService(bookRepository, clock),
                             reservations = ReservationService(bookRepository, PostgresReservationRepository(), clock))
                     }
                     startApplication()

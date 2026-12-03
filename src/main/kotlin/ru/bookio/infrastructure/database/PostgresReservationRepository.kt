@@ -44,6 +44,8 @@ private fun expiredLoan(now: Instant): Op<Boolean> =
     (Reservations.status eq ISSUED) and
         (Reservations.dueAt lessEq now.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC))
 
+internal fun overdueLoan(now: Instant): Op<Boolean> = (Reservations.status eq OVERDUE) or expiredLoan(now)
+
 private fun effectiveStatus(now: Instant): ExpressionWithColumnType<ReservationStatus> = Case()
     .When(expiredPickup(now), QueryParameter(COMPLETED, Reservations.status.columnType))
     .When(expiredLoan(now), QueryParameter(OVERDUE, Reservations.status.columnType))
@@ -65,8 +67,7 @@ internal fun loadBookOccupancy(ids: List<Uuid>, now: Instant): Map<Uuid, BookOcc
 class PostgresReservationRepository : ReservationRepository {
     override fun hasOverdue(studentId: UUID, now: Instant): Boolean =
         !Reservations.select(Reservations.id).where {
-            (Reservations.studentId eq studentId.toKotlinUuid()) and
-                ((Reservations.status eq OVERDUE) or expiredLoan(now))
+            (Reservations.studentId eq studentId.toKotlinUuid()) and overdueLoan(now)
         }.empty()
 
     override fun hasActive(studentId: UUID, bookId: UUID): Boolean =

@@ -89,13 +89,13 @@ internal fun JsonObject.toBookPatch(): BookPatch {
     )
 }
 
-private fun JsonElement.asText() =
+internal fun JsonElement.asText() =
     (this as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalidRequest()
 
 private fun JsonElement.asNames() =
     (this as? JsonArray)?.map { it.asText() } ?: invalidRequest()
 
-private fun JsonElement.asInt() =
+internal fun JsonElement.asInt() =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalidRequest()
 
 private fun JsonElement.asBoolean() =
