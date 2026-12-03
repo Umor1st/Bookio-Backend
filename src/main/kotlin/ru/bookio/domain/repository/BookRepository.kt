@@ -13,6 +13,7 @@ interface BookRepository {
     fun listBooks(query: BookQuery, now: Instant): CatalogPage<Book>
     fun listGenres(page: CatalogPageRequest): CatalogPage<Genre>
     fun find(id: UUID, now: Instant): Book?
+    fun isArchived(id: UUID): Boolean?
     fun lock(id: UUID): Boolean
     fun expirePickupReservations(id: UUID, now: Instant)
     fun findIsbnOwner(isbn: String): IsbnOwner?
