@@ -1,5 +1,6 @@
 package ru.bookio.infrastructure.database
 
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
@@ -26,12 +27,20 @@ private object Reviews : Table("reviews") {
     override val primaryKey = PrimaryKey(id)
 }
 
-internal fun loadBookRatings(bookIds: List<Uuid>): Map<Uuid, BookRating> {
-    val count = Reviews.id.count()
-    val sum = Reviews.rating.castTo(LongColumnType()).sum()
-    return Reviews.select(Reviews.bookId, sum, count).where { Reviews.bookId inList bookIds }
+private val reviewCount = Reviews.id.count()
+private val ratingSum = Reviews.rating.castTo(LongColumnType()).sum()
+
+internal fun loadBookRatings(bookIds: List<Uuid>): Map<Uuid, BookRating> =
+    Reviews.select(Reviews.bookId, ratingSum, reviewCount).where { Reviews.bookId inList bookIds }
         .groupBy(Reviews.bookId)
-        .associate { it[Reviews.bookId] to BookRating(checkNotNull(it[sum]), it[count]) }
+        .associate { it[Reviews.bookId] to BookRating(checkNotNull(it[ratingSum]), it[reviewCount]) }
+
+internal fun bookRatingOrderKey(bookId: Column<Uuid>): Expression<BigDecimal?> {
+    // At scale 40, distinct ratios of Long sums and counts still sort distinctly.
+    val decimal = DecimalColumnType(60, 40)
+    val average = ratingSum.castTo(decimal) / reviewCount.castTo(decimal)
+    val rating = Reviews.select(average).where { Reviews.bookId eq bookId }.groupBy(Reviews.bookId)
+    return wrapAsExpression(rating)
 }
 
 class PostgresReviewRepository : ReviewRepository {
