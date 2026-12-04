@@ -82,9 +82,12 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
             matches.andWhere { Books.id inSubQuery selectedGenres }
         }
         val total = matches.count()
-        // Rating-based ordering is introduced in the catalog rating sort slice.
-        if (query.sort == BookSort.DEFAULT) matches.orderBy(Books.createdAt to SortOrder.DESC)
-        val rows = matches.orderBy(Books.id to SortOrder.ASC).limit(query.page.limit)
+        val primaryOrder = when (query.sort) {
+            BookSort.DEFAULT -> Books.createdAt to SortOrder.DESC
+            BookSort.RATING_ASC -> bookRatingOrderKey(Books.id) to SortOrder.ASC_NULLS_LAST
+            BookSort.RATING_DESC -> bookRatingOrderKey(Books.id) to SortOrder.DESC_NULLS_LAST
+        }
+        val rows = matches.orderBy(primaryOrder, Books.id to SortOrder.ASC).limit(query.page.limit)
             .offset(query.page.offset.toLong()).toList()
         return CatalogPage(loadBooks(rows, now), total, query.page)
     }

@@ -37,6 +37,8 @@ import ru.bookio.application.books.MAX_COVER_BYTES
 import ru.bookio.application.students.StudentApprovalDecision
 import ru.bookio.application.students.StudentService
 import ru.bookio.bootstrap.configureServer
+import ru.bookio.domain.model.Book
+import ru.bookio.domain.model.BookFields
 import ru.bookio.domain.model.Registration
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
@@ -199,6 +201,80 @@ class BookCatalogPostgresTest {
             assertEquals(false, restored.getValue("acceptingReservations").jsonPrimitive.boolean)
             assertEquals(restored, client.post("$path/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK))
             assertEquals(restored, client.read(path, student.token).json(HttpStatusCode.OK))
+        }
+    }
+
+    @Test
+    fun ratingSortUsesRawAveragesBeforePagingAndKeepsUnratedBooksLast() = withCatalog { db, auth, _ ->
+        val librarian = auth.login("librarian", "password").token
+        val reviewers = List(8) { auth.register(registration("reviewer${it + 1}")).user.id }
+        val bookIds = List(6) { UUID(0, it.toLong() + 1) }
+        val bookGenres = listOf(
+            listOf("Детектив"), listOf("Детектив"), listOf("Детектив", "Фантастика"),
+            listOf("Фантастика"), listOf("Фантастика"), listOf("Приключения"),
+        )
+        val bookRatings = listOf(
+            emptyList(), listOf(4, 4, 4, 5), listOf(4, 4, 4, 4, 4, 5, 5),
+            listOf(4, 4, 4, 4, 4, 4, 5, 5), emptyList(), listOf(5),
+        )
+        val repository = PostgresBookRepository(db.database)
+        val reviews = PostgresReviewRepository()
+        val now = clock.instant()
+        repository.transaction {
+            for ((index, id) in bookIds.withIndex()) {
+                val fields = BookFields(
+                    title = "Книга ${index + 1}", authors = listOf("Автор"), genres = bookGenres[index],
+                    publisher = "Издательство", publicationYear = 2020, totalCopies = 1,
+                    acceptingReservations = true, series = null, description = null, isbn = null,
+                )
+                repository.insert(Book(id, fields, now, now))
+                for ((reviewer, rating) in reviewers.zip(bookRatings[index])) {
+                    reviews.insert(reviewer, id, rating, "Рецензия", now)
+                }
+            }
+        }
+
+        testApplication {
+            application { configureServer(auth, books = bookService(repository)) }
+            fun assertOrder(page: JsonObject, vararg indices: Int) {
+                assertEquals(indices.map { bookIds[it].toString() }, page.items().map { it.text("id") })
+            }
+
+            for (query in listOf("", "?sort=default")) {
+                assertOrder(client.read("$books$query", librarian).json(HttpStatusCode.OK), 0, 1, 2, 3, 4, 5)
+            }
+            val ascending = client.read("$books?sort=rating_asc", librarian).json(HttpStatusCode.OK)
+            val descending = client.read("$books?sort=rating_desc", librarian).json(HttpStatusCode.OK)
+            assertOrder(ascending, 1, 3, 2, 5, 0, 4)
+            assertOrder(descending, 5, 2, 1, 3, 0, 4)
+
+            val displayedAverages = listOf(JsonNull, JsonPrimitive(4.3), JsonPrimitive(4.3), JsonPrimitive(4.3), JsonNull, JsonPrimitive(5.0))
+            for (page in listOf(ascending, descending)) {
+                assertEquals(6, page.int("total"))
+                val itemsById = page.items().associateBy { it.text("id") }
+                for ((index, id) in bookIds.withIndex()) {
+                    val book = itemsById.getValue(id.toString())
+                    assertEquals(displayedAverages[index], book["averageRating"], "book $id")
+                    assertEquals(bookRatings[index].size, book.int("reviewCount"), "book $id")
+                }
+            }
+
+            val selectedGenres = client.read(genres, librarian).json(HttpStatusCode.OK).items()
+                .filter { it.text("name") in listOf("Детектив", "Фантастика") }
+                .joinToString("&") { "genreId=${it.text("id")}" }
+            for ((sort, firstPage, secondPage) in listOf(
+                Triple("rating_asc", intArrayOf(1, 3), intArrayOf(2, 0)),
+                Triple("rating_desc", intArrayOf(2, 1), intArrayOf(3, 0)),
+            )) {
+                val url = "$books?$selectedGenres&sort=$sort&limit=2"
+                val first = client.read(url, librarian).json(HttpStatusCode.OK)
+                val second = client.read("$url&offset=2", librarian).json(HttpStatusCode.OK)
+                assertOrder(first, *firstPage)
+                assertOrder(second, *secondPage)
+                assertEquals(5, first.int("total"))
+                assertEquals(5, second.int("total"))
+                assertEquals(2, second.int("offset"))
+            }
         }
     }
 
