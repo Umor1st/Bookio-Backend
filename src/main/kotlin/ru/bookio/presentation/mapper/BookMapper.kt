@@ -1,6 +1,7 @@
 package ru.bookio.presentation.mapper
 
 import kotlinx.serialization.json.*
+import ru.bookio.application.books.BookDetail
 import ru.bookio.application.books.BookPatch
 import ru.bookio.application.books.TextChange
 import ru.bookio.domain.model.Book
@@ -27,9 +28,18 @@ internal fun Book.toSummaryDto(publicOrigin: String) = BookSummaryDto(
     availableCopies = availableCopies,
     reservedCopies = occupancy.reserved,
     borrowedCopies = occupancy.borrowed,
+    averageRating = rating.average,
+    reviewCount = rating.count,
 )
 
-internal fun Book.toDetailDto(publicOrigin: String, isFavorite: Boolean = false) = BookDetailDto(
+internal fun BookDetail.toDto(publicOrigin: String) = book.toDetailDto(publicOrigin, isFavorite, canReview, myReview?.toDto())
+
+internal fun Book.toDetailDto(
+    publicOrigin: String,
+    isFavorite: Boolean = false,
+    canReview: Boolean = false,
+    myReview: ReviewDto? = null,
+) = BookDetailDto(
     id = id.toString(),
     title = fields.title,
     authors = fields.authors,
@@ -48,7 +58,11 @@ internal fun Book.toDetailDto(publicOrigin: String, isFavorite: Boolean = false)
     archivedAt = archivedAt?.toString(),
     createdAt = createdAt.toString(),
     updatedAt = updatedAt.toString(),
+    averageRating = rating.average,
+    reviewCount = rating.count,
     isFavorite = isFavorite,
+    canReview = canReview,
+    myReview = myReview,
 )
 
 internal fun coverUrl(key: String?, publicOrigin: String) = key?.let { "$publicOrigin$PUBLIC_COVERS_PATH/$it" }

@@ -29,7 +29,7 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService, cover
                 get {
                     val user = auth.requireActiveRole(call.bearerToken(), Role.STUDENT, Role.LIBRARIAN)
                     val detail = books.get(call.bookId(), user)
-                    call.respond(detail.book.toDetailDto(publicOrigin, detail.isFavorite))
+                    call.respond(detail.toDto(publicOrigin))
                 }
                 patch {
                     auth.requireActiveRole(call.bearerToken(), Role.LIBRARIAN)
@@ -61,7 +61,7 @@ internal fun Application.bookRoutes(auth: AuthService, books: BookService, cover
     }
 }
 
-private fun RoutingCall.bookId() = parameters["id"]?.let(::requestUuid) ?: invalidRequest()
+internal fun RoutingCall.bookId() = parameters["id"]?.let(::requestUuid) ?: invalidRequest()
 
 private fun Parameters.bookQuery() = BookQuery(
     page = pageRequest(),

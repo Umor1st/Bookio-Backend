@@ -24,6 +24,7 @@ data class Book(
     val archivedAt: Instant? = null,
     val coverKey: String? = null,
     val occupancy: BookOccupancy = BookOccupancy(),
+    val rating: BookRating = BookRating(),
 ) {
     val availableCopies: Int get() = fields.totalCopies - occupancy.committed
 }

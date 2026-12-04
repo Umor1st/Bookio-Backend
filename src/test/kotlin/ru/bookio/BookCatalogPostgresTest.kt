@@ -63,7 +63,7 @@ class BookCatalogPostgresTest {
 
         testApplication {
             val repository = PostgresBookRepository(db.database)
-            application { configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock)) }
+            application { configureServer(auth, books = bookService(repository)) }
             for (path in listOf(books, "$books/${UUID.randomUUID()}", genres)) {
                 client.get(path).error(HttpStatusCode.Unauthorized, "INVALID_SESSION")
                 for (token in listOf(pending.token, rejected.token)) {
@@ -207,7 +207,7 @@ class BookCatalogPostgresTest {
         val librarian = auth.login("librarian", "password").token
         testApplication {
             val repository = PostgresBookRepository(db.database)
-            application { configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock)) }
+            application { configureServer(auth, books = bookService(repository)) }
             val results = coroutineScope {
                 listOf("0-306-40615-2", "9780306406157").map { isbn ->
                     async { client.create(librarian, bookInput(isbn = isbn)) }
@@ -232,7 +232,7 @@ class BookCatalogPostgresTest {
 
         testApplication {
             application {
-                configureServer(auth, books = BookService(repository, PostgresFavoriteRepository(repository), clock),
+                configureServer(auth, books = bookService(repository),
                     covers = covers, publicOrigin = origin)
             }
             val id = client.create(librarian, bookInput()).json(HttpStatusCode.Created).text("id")
@@ -359,6 +359,12 @@ class BookCatalogPostgresTest {
                 block(db, AuthService(repo, passwords, SecureTokens(), clock), StudentService(repo, clock))
             }
         }
+    }
+
+    private fun bookService(books: PostgresBookRepository): BookService {
+        val favorites = PostgresFavoriteRepository(books)
+        val reviews = PostgresReviewRepository()
+        return BookService(books, favorites, clock, PostgresReservationRepository(favorites, reviews), reviews)
     }
 
     private fun registration(login: String) = Registration(login, "password", "Иванов", "Иван", null, 5, "А")

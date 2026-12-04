@@ -24,6 +24,7 @@ import ru.bookio.application.auth.CreateLibrarianResult
 import ru.bookio.application.books.BookService
 import ru.bookio.application.favorites.FavoriteService
 import ru.bookio.application.reservations.ReservationService
+import ru.bookio.application.reviews.ReviewService
 import ru.bookio.application.students.StudentApprovalDecision
 import ru.bookio.application.students.StudentService
 import ru.bookio.bootstrap.configureServer
@@ -42,6 +43,159 @@ class ReservationPostgresTest {
     private val books = "/api/v1/books"
     private val reservations = "/api/v1/reservations"
     private val favorites = "/api/v1/favorites"
+
+    @Test
+    fun reviewsRequireIssueAndKeepPersonalStateThroughArchive() = withServer { _, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val bob = activeToken(auth, students, "bob")
+        val book = client.createBook(librarian)
+        val bookPath = "$books/$book"
+        val reviewsPath = "$bookPath/reviews"
+        val myReviewPath = "$bookPath/my-review"
+        val reservationId = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        val reservationPath = "$reservations/$reservationId"
+
+        assertEquals(JsonPrimitive(false), client.read(bookPath, alice).json(HttpStatusCode.OK)["canReview"])
+        client.saveReview(myReviewPath, alice, 5, "Хорошая книга")
+            .assertError(HttpStatusCode.Conflict, "REVIEW_NOT_ALLOWED")
+        client.decision(reservationId, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        client.saveReview(myReviewPath, alice, 5, "Хорошая книга")
+            .assertError(HttpStatusCode.Conflict, "REVIEW_NOT_ALLOWED")
+        client.decision(reservationId, "issue", librarian).json(HttpStatusCode.OK)
+        assertEquals(JsonPrimitive(true), client.read(bookPath, alice).json(HttpStatusCode.OK)["canReview"])
+        client.decision(reservationId, "complete", librarian).json(HttpStatusCode.OK)
+        client.saveReview(myReviewPath, bob, 2, "От другого ученика")
+            .assertError(HttpStatusCode.Conflict, "REVIEW_NOT_ALLOWED")
+
+        val saved = client.saveReview(myReviewPath, alice, 5, "  Хорошая книга  ").json(HttpStatusCode.OK)
+        assertRating(saved, 5.0, 1)
+        val review = saved.getValue("myReview").jsonObject
+        assertEquals(setOf("id", "bookId", "author", "rating", "text", "createdAt", "updatedAt"), review.keys)
+        assertEquals("Иван И.", review.text("author"))
+        assertEquals("Хорошая книга", review.text("text"))
+        assertEquals(book, review.text("bookId"))
+        clock.now = clock.now.plusSeconds(1)
+        assertEquals(saved, client.saveReview(myReviewPath, alice, 5, "Хорошая книга").json(HttpStatusCode.OK))
+
+        for (reader in listOf(alice, librarian)) {
+            val page = client.read("$reviewsPath?limit=1", reader).json(HttpStatusCode.OK)
+            assertEquals(1, page.int("total"))
+            assertEquals(review, page.getValue("items").jsonArray.single())
+        }
+        val detail = client.read(bookPath, alice).json(HttpStatusCode.OK)
+        assertRating(detail, 5.0, 1)
+        assertEquals(JsonPrimitive(true), detail["canReview"])
+        assertEquals(review, detail["myReview"])
+        for (reader in listOf(bob, librarian)) {
+            val otherDetail = client.read(bookPath, reader).json(HttpStatusCode.OK)
+            assertEquals(JsonPrimitive(false), otherDetail["canReview"])
+            assertEquals(JsonNull, otherDetail["myReview"])
+        }
+        assertRating(client.read(books, alice).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject, 5.0, 1)
+        client.put("$favorites/$book") { bearerAuth(alice) }.assertNoContent()
+        assertRating(client.read(favorites, alice).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject, 5.0, 1)
+        assertEquals(JsonPrimitive(true), client.read(reservationPath, alice).json(HttpStatusCode.OK)["hasMyReview"])
+        assertFalse("hasMyReview" in client.read(reservationPath, librarian).json(HttpStatusCode.OK))
+
+        val bobReservation = client.reserve(bob, book).json(HttpStatusCode.Created).text("id")
+        client.decision(bobReservation, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        client.decision(bobReservation, "issue", librarian).json(HttpStatusCode.OK)
+        client.decision(bobReservation, "complete", librarian).json(HttpStatusCode.OK)
+        val second = client.saveReview(myReviewPath, bob, 2, "От другого ученика").json(HttpStatusCode.OK)
+        assertRating(second, 3.5, 2)
+        assertEquals(second.getValue("myReview").jsonObject.text("id"),
+            client.read("$reviewsPath?limit=1", alice).json(HttpStatusCode.OK).ids().single())
+        assertEquals(review.text("id"),
+            client.read("$reviewsPath?limit=1&offset=1", alice).json(HttpStatusCode.OK).ids().single())
+
+        val updated = client.saveReview(myReviewPath, alice, 4, "Новый текст").json(HttpStatusCode.OK)
+        assertRating(updated, 3.0, 2)
+        val edited = updated.getValue("myReview").jsonObject
+        assertEquals(review["id"], edited["id"])
+        assertEquals(review["createdAt"], edited["createdAt"])
+        assertEquals(clock.now.toString(), edited.text("updatedAt"))
+        assertNotEquals(review["updatedAt"], edited["updatedAt"])
+
+        client.delete(bookPath) { bearerAuth(librarian) }.assertNoContent()
+        for (reader in listOf(alice, librarian)) {
+            client.read(reviewsPath, reader).assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        }
+        client.saveReview(myReviewPath, alice, 4, "Новый текст").assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        val history = client.read("$reservations/my?group=completed", alice).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject
+        assertEquals(JsonPrimitive(true), history.getValue("book").jsonObject["archived"])
+        assertEquals(JsonPrimitive(true), history["hasMyReview"])
+        repeat(2) {
+            val deleted = client.delete(myReviewPath) { bearerAuth(alice) }.json(HttpStatusCode.OK)
+            assertRating(deleted, 2.0, 1)
+            assertEquals(JsonNull, deleted["myReview"])
+        }
+        assertEquals(JsonPrimitive(false), client.read(reservationPath, alice).json(HttpStatusCode.OK)["hasMyReview"])
+        assertEquals(JsonPrimitive(true),
+            client.read("$reservations/$bobReservation", bob).json(HttpStatusCode.OK)["hasMyReview"])
+        client.post("$bookPath/restore") { bearerAuth(librarian) }.json(HttpStatusCode.OK)
+        assertEquals(listOf(second.getValue("myReview").jsonObject.text("id")),
+            client.read(reviewsPath, alice).json(HttpStatusCode.OK).ids())
+        val lastDeleted = client.delete(myReviewPath) { bearerAuth(bob) }.json(HttpStatusCode.OK)
+        assertRating(lastDeleted, null, 0)
+        assertEquals(JsonNull, lastDeleted["myReview"])
+        assertRating(client.read(bookPath, alice).json(HttpStatusCode.OK), null, 0)
+    }
+
+    @Test
+    fun reviewRolesValidationAndDatabaseUniqueness() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val pending = auth.register(registration("pending")).token
+        val book = client.createBook(librarian)
+        val reviewsPath = "$books/$book/reviews"
+        val myReviewPath = "$books/$book/my-review"
+
+        client.get(reviewsPath).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.put(myReviewPath).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.delete(myReviewPath).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.read(reviewsPath, pending).assertError(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+        client.saveReview(myReviewPath, pending, 5, "Review")
+            .assertError(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+        client.delete(myReviewPath) { bearerAuth(pending) }.assertError(HttpStatusCode.Forbidden, "ACCOUNT_NOT_APPROVED")
+        client.saveReview(myReviewPath, librarian, 5, "Review").assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.delete(myReviewPath) { bearerAuth(librarian) }.assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.read("$reviewsPath?limit=0", alice).assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        val missing = "$books/${UUID.randomUUID()}"
+        client.read("$missing/reviews", alice).assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        client.saveReview("$missing/my-review", alice, 5, "Review")
+            .assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+        client.delete("$missing/my-review") { bearerAuth(alice) }.assertError(HttpStatusCode.NotFound, "BOOK_NOT_FOUND")
+
+        val reservation = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        client.decision(reservation, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        client.decision(reservation, "issue", librarian).json(HttpStatusCode.OK)
+        for ((rating, text) in listOf(0 to "Review", 6 to "Review", 5 to "  ", 5 to "x".repeat(1001))) {
+            client.saveReview(myReviewPath, alice, rating, text).assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
+        }
+        val text = "📚".repeat(1000)
+        val saved = coroutineScope {
+            List(2) { async { client.saveReview(myReviewPath, alice, 1, " $text ").json(HttpStatusCode.OK) } }.awaitAll()
+        }
+        assertEquals(saved[0], saved[1])
+        assertRating(saved.first(), 1.0, 1)
+        assertEquals(text, saved.first().getValue("myReview").jsonObject.text("text"))
+
+        connection(config).use { sql ->
+            val duplicate = assertFailsWith<SQLException> {
+                sql.createStatement().use {
+                    it.executeUpdate("""
+                        INSERT INTO reviews (id, student_id, book_id, rating, text, created_at, updated_at)
+                        SELECT gen_random_uuid(), student_id, book_id, rating, text, created_at, updated_at FROM reviews
+                    """.trimIndent())
+                }
+            }
+            assertEquals("23505", duplicate.sqlState)
+        }
+    }
 
     @Test
     fun favoriteLifecyclePreservesStudentHistoryAndIsolation() = withServer { _, auth, students ->
@@ -744,12 +898,16 @@ class ReservationPostgresTest {
                 val students = StudentService(repository, clock)
                 val bookRepository = PostgresBookRepository(db.database)
                 val favoriteRepository = PostgresFavoriteRepository(bookRepository)
+                val reviewRepository = PostgresReviewRepository()
+                val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
                 testApplication {
                     application {
                         configureServer(
-                            auth, students = students, books = BookService(bookRepository, favoriteRepository, clock),
-                            reservations = ReservationService(bookRepository, PostgresReservationRepository(favoriteRepository), clock),
+                            auth, students = students,
+                            books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository),
+                            reservations = ReservationService(bookRepository, reservationRepository, clock),
                             favorites = FavoriteService(bookRepository, favoriteRepository, clock),
+                            reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock),
                         )
                     }
                     startApplication()
@@ -797,6 +955,15 @@ class ReservationPostgresTest {
 
     private suspend fun HttpClient.read(path: String, token: String) = get(path) { bearerAuth(token) }
 
+    private suspend fun HttpClient.saveReview(path: String, token: String, rating: Int, text: String) = put(path) {
+        bearerAuth(token)
+        contentType(ContentType.Application.Json)
+        setBody(buildJsonObject {
+            put("rating", rating)
+            put("text", text)
+        }.toString())
+    }
+
     private suspend fun HttpResponse.json(expectedStatus: HttpStatusCode): JsonObject {
         val body = bodyAsText()
         assertEquals(expectedStatus, status, body)
@@ -818,6 +985,11 @@ class ReservationPostgresTest {
         assertEquals(borrowed, book.int("borrowedCopies"))
         assertEquals(available, book.int("availableCopies"))
         assertEquals(reserved + borrowed + available, book.int("totalCopies"))
+    }
+
+    private fun assertRating(response: JsonObject, average: Double?, count: Int) {
+        assertEquals(average, response.getValue("averageRating").jsonPrimitive.doubleOrNull)
+        assertEquals(count, response.int("reviewCount"))
     }
 
     private fun JsonObject.ids() = getValue("items").jsonArray.map { it.jsonObject.text("id") }

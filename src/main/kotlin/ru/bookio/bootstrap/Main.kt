@@ -13,6 +13,7 @@ import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.BookService
 import ru.bookio.application.favorites.FavoriteService
 import ru.bookio.application.reservations.ReservationService
+import ru.bookio.application.reviews.ReviewService
 import ru.bookio.application.students.StudentService
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.*
@@ -30,6 +31,7 @@ fun Application.configureServer(
     publicOrigin: String = "http://localhost:8080",
     reservations: ReservationService? = null,
     favorites: FavoriteService? = null,
+    reviews: ReviewService? = null,
 ) {
     install(ContentNegotiation) { json(Json { explicitNulls = true; encodeDefaults = true }) }
     installApiErrors()
@@ -39,6 +41,7 @@ fun Application.configureServer(
     if (books != null) bookRoutes(auth, books, covers, publicOrigin)
     if (reservations != null) reservationRoutes(auth, reservations, publicOrigin)
     if (favorites != null) favoriteRoutes(auth, favorites, publicOrigin)
+    if (reviews != null) reviewRoutes(auth, reviews)
 }
 fun main(args: Array<String>) {
     val env = System.getenv()
@@ -61,15 +64,18 @@ private fun startServer(config: AppConfig) {
         val students = StudentService(repository, clock)
         val bookRepository = PostgresBookRepository(connection.database)
         val favoriteRepository = PostgresFavoriteRepository(bookRepository)
-        val books = BookService(bookRepository, favoriteRepository, clock)
-        val reservations = ReservationService(bookRepository, PostgresReservationRepository(favoriteRepository), clock)
+        val reviewRepository = PostgresReviewRepository()
+        val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
+        val books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository)
+        val reservations = ReservationService(bookRepository, reservationRepository, clock)
         val favorites = FavoriteService(bookRepository, favoriteRepository, clock)
+        val reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock)
         val covers = BookCoverService(bookRepository, FileBookCoverStorage(config.coverStoragePath), WebpBookCoverEncoder(), clock)
         embeddedServer(Netty, port = config.port, host = "0.0.0.0") {
             configureServer(
                 auth, trustedProxyAddress = config.authTrustedProxyAddress,
                 students = students, books = books, covers = covers, publicOrigin = config.publicOrigin,
-                reservations = reservations, favorites = favorites,
+                reservations = reservations, favorites = favorites, reviews = reviews,
             )
         }.start(wait = true)
     }

@@ -82,7 +82,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
             matches.andWhere { Books.id inSubQuery selectedGenres }
         }
         val total = matches.count()
-        // Until reviews exist, all books tie in either rating sort.
+        // Rating-based ordering is introduced in the catalog rating sort slice.
         if (query.sort == BookSort.DEFAULT) matches.orderBy(Books.createdAt to SortOrder.DESC)
         val rows = matches.orderBy(Books.id to SortOrder.ASC).limit(query.page.limit)
             .offset(query.page.offset.toLong()).toList()
@@ -198,6 +198,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
         val ids = rows.map { it[Books.id] }
         val authors = loadBookAuthors(ids)
         val occupancy = loadBookOccupancy(ids, now)
+        val ratings = loadBookRatings(ids)
         val genres = BookGenres.join(Genres, JoinType.INNER, BookGenres.genreId, Genres.id)
             .select(BookGenres.bookId, Genres.name)
             .where { BookGenres.bookId inList ids }
@@ -224,6 +225,7 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
                 archivedAt = row[Books.archivedAt]?.toInstant(),
                 coverKey = row[Books.coverKey],
                 occupancy = occupancy[id] ?: BookOccupancy(),
+                rating = ratings[id] ?: BookRating(),
             )
         }
     }

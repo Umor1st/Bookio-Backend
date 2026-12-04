@@ -11,13 +11,22 @@ import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.IsbnWriteConflict
+import ru.bookio.domain.repository.ReservationRepository
+import ru.bookio.domain.repository.ReviewRepository
 
-data class BookDetail(val book: Book, val isFavorite: Boolean)
+data class BookDetail(
+    val book: Book,
+    val isFavorite: Boolean = false,
+    val canReview: Boolean = false,
+    val myReview: Review? = null,
+)
 
 class BookService(
     private val repository: BookRepository,
     private val favorites: FavoriteRepository,
     private val clock: Clock,
+    private val reservations: ReservationRepository,
+    private val reviews: ReviewRepository,
 ) {
     private val dbDispatcher = Dispatchers.IO.limitedParallelism(5)
     private val bookWrite = BookWrite(repository, clock)
@@ -43,9 +52,14 @@ class BookService(
     suspend fun get(id: UUID, viewer: User): BookDetail = withContext(dbDispatcher) {
         repository.transaction(readOnly = true) {
             val book = repository.find(id, clock.instant()) ?: throw BookNotFound()
-            if (book.archivedAt != null && viewer.role != Role.LIBRARIAN) throw BookNotFound()
-            val isFavorite = viewer.role == Role.STUDENT && id in favorites.findBookIds(viewer.id, listOf(id))
-            BookDetail(book, isFavorite)
+            if (viewer.role == Role.LIBRARIAN) return@transaction BookDetail(book)
+            if (book.archivedAt != null) throw BookNotFound()
+            BookDetail(
+                book,
+                isFavorite = id in favorites.findBookIds(viewer.id, listOf(id)),
+                canReview = reservations.hasIssued(viewer.id, id),
+                myReview = reviews.find(viewer.id, id),
+            )
         }
     }
 

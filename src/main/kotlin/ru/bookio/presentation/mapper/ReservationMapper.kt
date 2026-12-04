@@ -22,6 +22,7 @@ internal fun ReservationView.toStudentDto(publicOrigin: String) = reservation.ru
         book = this@toStudentDto.book.toDto(publicOrigin),
         rejectionReason = rejectionReason,
         isFavorite = this@toStudentDto.isFavorite,
+        hasMyReview = this@toStudentDto.hasMyReview,
     )
 }
 

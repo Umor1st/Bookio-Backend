@@ -16,6 +16,7 @@ import ru.bookio.domain.model.ReservationStatus.*
 import ru.bookio.domain.repository.ActiveReservationWriteConflict
 import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.ReservationRepository
+import ru.bookio.domain.repository.ReviewRepository
 
 private val reservedStatuses = listOf(PROCESSING, APPROVED)
 private val activeStatuses = ReservationStatus.entries.filter { it.active }
@@ -65,7 +66,10 @@ internal fun loadBookOccupancy(ids: List<Uuid>, now: Instant): Map<Uuid, BookOcc
         }
 }
 
-class PostgresReservationRepository(private val favorites: FavoriteRepository) : ReservationRepository {
+class PostgresReservationRepository(
+    private val favorites: FavoriteRepository,
+    private val reviews: ReviewRepository,
+) : ReservationRepository {
     override fun hasOverdue(studentId: UUID, now: Instant): Boolean =
         !Reservations.select(Reservations.id).where {
             (Reservations.studentId eq studentId.toKotlinUuid()) and overdueLoan(now)
@@ -75,6 +79,12 @@ class PostgresReservationRepository(private val favorites: FavoriteRepository) :
         !Reservations.select(Reservations.id).where {
             (Reservations.studentId eq studentId.toKotlinUuid()) and (Reservations.bookId eq bookId.toKotlinUuid()) and
                 (Reservations.status inList activeStatuses)
+        }.empty()
+
+    override fun hasIssued(studentId: UUID, bookId: UUID): Boolean =
+        !Reservations.select(Reservations.id).where {
+            (Reservations.studentId eq studentId.toKotlinUuid()) and
+                (Reservations.bookId eq bookId.toKotlinUuid()) and Reservations.issuedAt.isNotNull()
         }.empty()
 
     override fun insert(reservation: Reservation) {
@@ -160,7 +170,9 @@ class PostgresReservationRepository(private val favorites: FavoriteRepository) :
         if (rows.isEmpty()) return emptyList()
         val bookIds = rows.map { it[Reservations.bookId] }.distinct()
         val authors = loadBookAuthors(bookIds)
-        val favoriteIds = studentId?.let { favorites.findBookIds(it, bookIds.map(Uuid::toJavaUuid)) }.orEmpty()
+        val javaBookIds = bookIds.map(Uuid::toJavaUuid)
+        val favoriteIds = studentId?.let { favorites.findBookIds(it, javaBookIds) }.orEmpty()
+        val reviewedIds = studentId?.let { reviews.findBookIds(it, javaBookIds) }.orEmpty()
         return rows.map { row ->
             val bookId = row[Reservations.bookId]
             val reservation = row.toReservation(row[status])
@@ -175,6 +187,7 @@ class PostgresReservationRepository(private val favorites: FavoriteRepository) :
                     checkNotNull(row[Users.grade]).toInt(), checkNotNull(row[Users.classLetter]),
                 ),
                 isFavorite = reservation.bookId in favoriteIds,
+                hasMyReview = reservation.bookId in reviewedIds,
             )
         }
     }
