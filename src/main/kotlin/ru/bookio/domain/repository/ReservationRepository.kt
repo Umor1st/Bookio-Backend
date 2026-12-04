@@ -9,6 +9,7 @@ class ActiveReservationWriteConflict(cause: Throwable) : RuntimeException(cause)
 interface ReservationRepository {
     fun hasOverdue(studentId: UUID, now: Instant): Boolean
     fun hasActive(studentId: UUID, bookId: UUID): Boolean
+    fun hasIssued(studentId: UUID, bookId: UUID): Boolean
     fun insert(reservation: Reservation)
     fun findBookId(id: UUID, studentId: UUID?): UUID?
     fun updateTransition(reservation: Reservation)

@@ -48,6 +48,7 @@ data class ReservationView(
     val book: BookBrief,
     val student: StudentBrief,
     val isFavorite: Boolean,
+    val hasMyReview: Boolean,
 )
 
 data class BookOccupancy(val reserved: Int = 0, val borrowed: Int = 0) {

@@ -38,6 +38,12 @@ internal fun Application.installApiErrors() {
         exception<BookNotFound> { call, _ ->
             call.respond(HttpStatusCode.NotFound, ErrorResponse(ErrorBody("BOOK_NOT_FOUND", "Book not found.")))
         }
+        exception<ReviewNotAllowed> { call, _ ->
+            call.respond(
+                HttpStatusCode.Conflict,
+                ErrorResponse(ErrorBody("REVIEW_NOT_ALLOWED", "A review requires a previous issue of this book.")),
+            )
+        }
         exception<BookConflict> { call, error ->
             val message = when (error.code) {
                 BookConflictCode.STOCK_BELOW_COMMITTED -> "Stock cannot be lower than the number of committed copies."
