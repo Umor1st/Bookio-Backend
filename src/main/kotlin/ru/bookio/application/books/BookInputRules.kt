@@ -6,7 +6,7 @@ import ru.bookio.domain.model.BookFields
 
 internal fun invalidBookData(): Nothing = throw AuthError(AuthErrorCode.INVALID_DATA)
 
-// A change may carry null explicitly for the three nullable text fields.
+// Обёртка различает явную очистку поля и отсутствие поля в PATCH.
 data class TextChange(val value: String?)
 
 data class BookPatch(

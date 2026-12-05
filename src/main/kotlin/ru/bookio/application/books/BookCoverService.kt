@@ -51,7 +51,7 @@ class BookCoverService(
                 }
             } catch (failure: Exception) {
                 try {
-                    // A connection failure during commit can leave its outcome unknown.
+                    // При обрыве связи во время фиксации транзакции ссылка на новый файл могла сохраниться.
                     if (!books.transaction(readOnly = true) { books.hasCover(key) }) storage.delete(key)
                 } catch (cleanup: Exception) {
                     failure.addSuppressed(cleanup)

@@ -35,7 +35,7 @@ internal suspend fun ApplicationCall.receiveCover(): ByteArray {
     }
     if (!type.match(ContentType.MultiPart.FormData)) throw UnsupportedMediaTypeException(type)
 
-    // Ktor parses multipart in a child coroutine. Keep its failures local to request parsing.
+    // Ktor разбирает multipart в дочерней корутине. Ошибка разбора должна обрабатываться в рамках этого запроса.
     return supervisorScope {
         try {
             val multipart = receiveMultipart(formFieldLimit = COVER_PART_LIMIT)
@@ -75,8 +75,7 @@ private suspend fun PartData.FileItem.readCoverBytes(): ByteArray {
             if (it.size <= MAX_COVER_BYTES) channel.closedCause?.let { cause -> throw cause }
         }
     } catch (failure: IOException) {
-        // Ktor 3.6 can reject a chunk before making any of its bytes available to this reader.
-        // Its multipart scanner reports the limit as an IOException with this message prefix.
+        // Ktor 3.6 может отклонить часть до чтения её байтов. Превышение лимита распознаём по сообщению IOException.
         if (generateSequence<Throwable>(failure) { it.cause }.any {
                 it.message?.startsWith("Limit of $COVER_PART_LIMIT bytes exceeded while searching for ") == true
             }

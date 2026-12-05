@@ -39,7 +39,7 @@ class ReservationService(
                 if (!books.lock(bookId)) return@transaction
                 ensureActive()
                 val now = clock.instant()
-                // Both updates recheck the stored status and deadline after acquiring the book lock.
+                // Пока ожидали блокировку книги, статус или срок заявки мог измениться. Обе операции проверяют их заново.
                 books.expirePickupReservations(bookId, now)
                 reservations.markOverdueLoans(bookId, now)
             }
@@ -47,7 +47,7 @@ class ReservationService(
     }
 
     suspend fun create(studentId: UUID, bookId: UUID, durationDays: Int): ReservationView = withContext(dispatcher) {
-        if (durationDays != 14 && durationDays != 28) throw ReservationError(INVALID_DURATION)
+        requireValidDuration(durationDays)
         try {
             bookWrite.run(bookId) { book, now ->
                 if (book.archivedAt != null) throw BookNotFound()
@@ -81,7 +81,7 @@ class ReservationService(
     }
 
     suspend fun approve(id: UUID, durationDays: Int): ReservationView {
-        if (durationDays != 14 && durationDays != 28) throw ReservationError(INVALID_DURATION)
+        requireValidDuration(durationDays)
         return changeStatus(id) { reservation, now ->
             reservation.requireProcessing()
             reservation.copy(
@@ -138,6 +138,7 @@ class ReservationService(
         studentId: UUID? = null,
         transition: (Reservation, Instant) -> Reservation,
     ): ReservationView = withContext(dispatcher) {
+        // До блокировки книги узнаём только её ID. Состояние заявки проверяем уже под блокировкой.
         bookWrite.run(resolveBookId = {
             reservations.findBookId(id, studentId) ?: throw ReservationError(RESERVATION_NOT_FOUND)
         }) { _, now ->
@@ -146,6 +147,10 @@ class ReservationService(
             reservations.updateTransition(changed)
             current.copy(reservation = changed)
         }
+    }
+
+    private fun requireValidDuration(days: Int) {
+        if (days != 14 && days != 28) throw ReservationError(INVALID_DURATION)
     }
 
     private fun Reservation.requireProcessing() {

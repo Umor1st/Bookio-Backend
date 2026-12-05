@@ -133,7 +133,7 @@ class BookCatalogPostgresTest {
             val fantasy = byName.last().text("id")
             val filtersUrl = "$books?genreId=$detective&genreId=$fantasy&genreId=${UUID.randomUUID()}&limit=1"
             val sorted = listOf(id, otherId).sorted()
-            // Give the larger UUID a newer date to distinguish default and rating sort.
+            // При равном рейтинге сортировки должны дать разный порядок, поэтому большему UUID даём более позднюю дату.
             transaction(db.database) {
                 exec("UPDATE books SET created_at = created_at + interval '1 second' WHERE id = '${sorted.last()}'")
             }
@@ -374,7 +374,7 @@ class BookCatalogPostgresTest {
             client.uploadCover("$path/cover", librarian, image("png", 5001, 4000))
                 .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
 
-            // Reject the new link in PostgreSQL after the encoder and storage have succeeded.
+            // Имитируем сбой записи ссылки в БД после успешного кодирования и сохранения файла.
             transaction(db.database) {
                 exec("ALTER TABLE books ADD CONSTRAINT reject_cover_replacement CHECK (cover_path = '$thirdKey')")
             }

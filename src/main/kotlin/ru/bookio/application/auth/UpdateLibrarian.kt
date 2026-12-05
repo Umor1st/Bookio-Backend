@@ -27,15 +27,21 @@ class UpdateLibrarian(
         return try {
             repository.transaction {
                 val librarian = repository.findLibrarianForUpdate() ?: return@transaction UpdateLibrarianResult.NOT_FOUND
-                if (passwordHash == null && (login == null || login == librarian.login)) {
+                val changedLogin = login?.takeUnless { it == librarian.login }
+                if (passwordHash == null && changedLogin == null) {
                     return@transaction UpdateLibrarianResult.NO_CHANGES
                 }
-                if (login != null && login != librarian.login && repository.findUser(login, lock = false) != null) {
+                if (changedLogin != null && repository.findUser(changedLogin, lock = false) != null) {
                     return@transaction UpdateLibrarianResult.LOGIN_IN_USE
                 }
 
                 val now = clock.instant()
-                repository.updateLibrarianCredentials(librarian.id, login ?: librarian.login, passwordHash ?: librarian.passwordHash, now)
+                repository.updateLibrarianCredentials(
+                    librarian.id,
+                    changedLogin ?: librarian.login,
+                    passwordHash ?: librarian.passwordHash,
+                    now,
+                )
                 if (passwordHash != null) repository.revokeUserSessions(librarian.id, now)
                 UpdateLibrarianResult.UPDATED
             }

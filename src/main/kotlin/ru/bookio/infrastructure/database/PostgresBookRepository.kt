@@ -180,15 +180,15 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
     }
 
     private fun insertGenres(id: Uuid, names: List<String>) {
-        // Acquire any conflicting genre insert locks in the same order across writers.
+        // Единый порядок вставки жанров предотвращает взаимную блокировку при параллельной записи.
         val genreIds = names.sortedBy { it.lowercase() }.map { name ->
-            val key = name.lowercase()
+            val normalizedName = name.lowercase()
             Genres.insertIgnore {
                 it[Genres.id] = Uuid.random()
                 it[Genres.name] = name
-                it[normalizedName] = key
+                it[Genres.normalizedName] = normalizedName
             }
-            Genres.select(Genres.id).where { Genres.normalizedName eq key }.single()[Genres.id]
+            Genres.select(Genres.id).where { Genres.normalizedName eq normalizedName }.single()[Genres.id]
         }
         BookGenres.batchInsert(genreIds) { genreId ->
             this[BookGenres.bookId] = id

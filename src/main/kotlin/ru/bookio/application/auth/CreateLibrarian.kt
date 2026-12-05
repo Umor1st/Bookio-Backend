@@ -23,16 +23,16 @@ class CreateLibrarian(
     fun execute(login: String, lastName: String, firstName: String, middleName: String?, password: String): CreateLibrarianResult {
         val normalizedLogin = AuthInputRules.login(login)
         AuthInputRules.password(password)
-        val last = AuthInputRules.name(lastName)
-        val first = AuthInputRules.name(firstName)
-        val middle = AuthInputRules.middleName(middleName)
+        val normalizedLastName = AuthInputRules.name(lastName)
+        val normalizedFirstName = AuthInputRules.name(firstName)
+        val normalizedMiddleName = AuthInputRules.middleName(middleName)
         val user = User(
             id = UUID.randomUUID(),
             login = normalizedLogin,
             passwordHash = passwords.hash(password),
-            lastName = last,
-            firstName = first,
-            middleName = middle,
+            lastName = normalizedLastName,
+            firstName = normalizedFirstName,
+            middleName = normalizedMiddleName,
             grade = null,
             classLetter = null,
             role = Role.LIBRARIAN,
@@ -40,15 +40,14 @@ class CreateLibrarian(
         )
         return repository.transaction {
             if (repository.insertLibrarianIfAvailable(user, clock.instant())) {
-                CreateLibrarianResult.CREATED
-            } else {
-                when (repository.findUser(normalizedLogin, lock = false)?.role) {
-                    Role.LIBRARIAN -> CreateLibrarianResult.ALREADY_CREATED
-                    Role.STUDENT -> CreateLibrarianResult.STUDENT_LOGIN_IN_USE
-                    null -> {
-                        check(repository.librarianExists()) { "Conflicting librarian insert has no matching account" }
-                        CreateLibrarianResult.ANOTHER_LIBRARIAN_EXISTS
-                    }
+                return@transaction CreateLibrarianResult.CREATED
+            }
+            when (repository.findUser(normalizedLogin, lock = false)?.role) {
+                Role.LIBRARIAN -> CreateLibrarianResult.ALREADY_CREATED
+                Role.STUDENT -> CreateLibrarianResult.STUDENT_LOGIN_IN_USE
+                null -> {
+                    check(repository.librarianExists()) { "Conflicting librarian insert has no matching account" }
+                    CreateLibrarianResult.ANOTHER_LIBRARIAN_EXISTS
                 }
             }
         }
