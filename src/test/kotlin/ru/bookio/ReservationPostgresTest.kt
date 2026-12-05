@@ -5,6 +5,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.TestApplication
 import io.ktor.server.testing.testApplication
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -30,6 +31,7 @@ import ru.bookio.application.students.StudentService
 import ru.bookio.bootstrap.configureServer
 import ru.bookio.domain.model.Registration
 import ru.bookio.infrastructure.database.*
+import ru.bookio.infrastructure.scheduler.startReservationTransitions
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
 
@@ -822,6 +824,93 @@ class ReservationPostgresTest {
         client.reserve(alice, nextBook).json(HttpStatusCode.Created)
     }
 
+    @Test
+    fun startupPassPersistsMissedAndExactDeadlinesAndRepeatPreservesHistory() =
+        withReservationService { config, auth, students, service ->
+            val librarian = auth.login("librarian", "password").token
+            val alice = activeToken(auth, students, "alice")
+            suspend fun approve(): JsonObject {
+                val book = client.createBook(librarian)
+                val id = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+                return client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""")
+                    .json(HttpStatusCode.OK)
+            }
+
+            val missedPickup = approve()
+            val loanId = approve().text("id")
+            val issued = client.decision(loanId, "issue", librarian).json(HttpStatusCode.OK)
+            val dueAt = Instant.parse(issued.text("dueAt"))
+            clock.now = dueAt.minus(Duration.ofHours(72))
+            val exactPickup = approve()
+            clock.now = clock.now.plusSeconds(1)
+            val futurePickupId = approve().text("id")
+            val processingBook = client.createBook(librarian)
+            val processingId = client.reserve(alice, processingBook).json(HttpStatusCode.Created).text("id")
+            assertEquals(dueAt.toString(), exactPickup.text("pickupDeadlineAt"))
+            val pickups = listOf(missedPickup, exactPickup)
+            val ids = pickups.map { it.text("id") } + listOf(loanId, processingId, futurePickupId)
+
+            clock.now = dueAt
+            for (pickup in pickups) assertStoredStatus(config, pickup.text("id"), "APPROVED")
+            assertStoredStatus(config, loanId, "ISSUED")
+            val firstPass = CompletableDeferred<Unit>()
+            val server = TestApplication {
+                application {
+                    startReservationTransitions {
+                        service.applyDueTransitions()
+                        firstPass.complete(Unit)
+                    }
+                }
+            }
+            server.start()
+            try {
+                withTimeout(5_000) { firstPass.await() }
+            } finally {
+                server.stop()
+            }
+
+            for (pickup in pickups) {
+                assertStoredStatus(config, pickup.text("id"), "COMPLETED", Instant.parse(pickup.text("pickupDeadlineAt")))
+            }
+            assertStoredStatus(config, loanId, "OVERDUE")
+            assertStoredStatus(config, processingId, "PROCESSING")
+            assertStoredStatus(config, futurePickupId, "APPROVED")
+            val saved = ids.map { client.read("$reservations/$it", librarian).json(HttpStatusCode.OK) }
+            val overdue = saved[2]
+            for (date in listOf("createdAt", "approvedAt", "pickupDeadlineAt", "issuedAt", "dueAt")) {
+                assertEquals(issued[date], overdue[date])
+            }
+
+            clock.now = dueAt.plusNanos(999_999_999)
+            service.applyDueTransitions()
+            for (pickup in pickups) {
+                assertStoredStatus(config, pickup.text("id"), "COMPLETED", Instant.parse(pickup.text("pickupDeadlineAt")))
+            }
+            assertStoredStatus(config, loanId, "OVERDUE")
+            assertStoredStatus(config, futurePickupId, "APPROVED")
+            assertEquals(saved, ids.map { client.read("$reservations/$it", librarian).json(HttpStatusCode.OK) })
+        }
+
+    @Test
+    fun overduePassAndManualReturnUseTheSameBookLock() = withReservationService { config, auth, students, service ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val book = client.createBook(librarian)
+        val id = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        val issued = client.decision(id, "issue", librarian).json(HttpStatusCode.OK)
+        clock.now = Instant.parse(issued.text("dueAt"))
+
+        val (response, _) = race(config, book,
+            { client.decision(id, "complete", librarian) },
+            { service.applyDueTransitions() },
+        )
+        val returned = response.json(HttpStatusCode.OK)
+        assertEquals(issued["dueAt"], returned["dueAt"])
+        assertStoredStatus(config, id, "COMPLETED", clock.instant(), "RETURNED")
+        assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), 0, 1)
+    }
+
     private fun assertStoredStatus(
         config: DatabaseConfig,
         id: String,
@@ -835,20 +924,18 @@ class ReservationPostgresTest {
                 statement.executeQuery().use { rows ->
                     assertTrue(rows.next())
                     assertEquals(status, rows.getString("status"))
-                    if (closedAt != null) {
-                        assertEquals(closedAt, rows.getTimestamp("closed_at").toInstant())
-                        assertEquals(reason, rows.getString("close_reason"))
-                    }
+                    assertEquals(closedAt, rows.getTimestamp("closed_at")?.toInstant())
+                    assertEquals(reason.takeIf { closedAt != null }, rows.getString("close_reason"))
                 }
             }
         }
     }
 
-    private suspend fun race(
+    private suspend fun <A, B> race(
         config: DatabaseConfig,
         bookId: String,
-        first: suspend () -> HttpResponse,
-        second: suspend () -> HttpResponse,
+        first: suspend () -> A,
+        second: suspend () -> B,
     ) = coroutineScope {
         val (left, right) = connection(config).use { lock ->
             lock.autoCommit = false
@@ -885,7 +972,12 @@ class ReservationPostgresTest {
     private fun connection(config: DatabaseConfig) =
         DriverManager.getConnection("jdbc:postgresql://${config.host}:${config.port}/${config.name}", config.user, config.password)
 
-    private fun withServer(block: suspend ApplicationTestBuilder.(DatabaseConfig, AuthService, StudentService) -> Unit) {
+    private fun withServer(block: suspend ApplicationTestBuilder.(DatabaseConfig, AuthService, StudentService) -> Unit) =
+        withReservationService { config, auth, students, _ -> block(config, auth, students) }
+
+    private fun withReservationService(
+        block: suspend ApplicationTestBuilder.(DatabaseConfig, AuthService, StudentService, ReservationService) -> Unit,
+    ) {
         PostgreSQLContainer("postgres:17").use { postgres ->
             postgres.start()
             val config = DatabaseConfig(postgres.host, postgres.firstMappedPort, postgres.databaseName, postgres.username, postgres.password)
@@ -900,18 +992,19 @@ class ReservationPostgresTest {
                 val favoriteRepository = PostgresFavoriteRepository(bookRepository)
                 val reviewRepository = PostgresReviewRepository()
                 val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
+                val reservationService = ReservationService(bookRepository, reservationRepository, clock)
                 testApplication {
                     application {
                         configureServer(
                             auth, students = students,
                             books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository),
-                            reservations = ReservationService(bookRepository, reservationRepository, clock),
+                            reservations = reservationService,
                             favorites = FavoriteService(bookRepository, favoriteRepository, clock),
                             reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock),
                         )
                     }
                     startApplication()
-                    block(config, auth, students)
+                    block(config, auth, students, reservationService)
                 }
             }
         }

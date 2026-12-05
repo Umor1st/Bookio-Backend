@@ -70,6 +70,17 @@ class PostgresReservationRepository(
     private val favorites: FavoriteRepository,
     private val reviews: ReviewRepository,
 ) : ReservationRepository {
+    override fun findBooksWithDueTransitions(now: Instant): List<UUID> =
+        Reservations.select(Reservations.bookId).withDistinct()
+            .where { expiredPickup(now) or expiredLoan(now) }
+            .map { it[Reservations.bookId].toJavaUuid() }
+
+    override fun markOverdueLoans(bookId: UUID, now: Instant) {
+        Reservations.update({ (Reservations.bookId eq bookId.toKotlinUuid()) and expiredLoan(now) }) {
+            it[status] = OVERDUE
+        }
+    }
+
     override fun hasOverdue(studentId: UUID, now: Instant): Boolean =
         !Reservations.select(Reservations.id).where {
             (Reservations.studentId eq studentId.toKotlinUuid()) and overdueLoan(now)
