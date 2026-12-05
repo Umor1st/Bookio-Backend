@@ -800,7 +800,7 @@ class ReservationPostgresTest {
         assertEquals("ISSUED", client.decision(approvedId, "issue", librarian).json(HttpStatusCode.OK).text("status"))
 
         val (lastBook, lastId) = loans.last()
-        // Exercise both the effective and the stored OVERDUE states without a running scheduler.
+        // Фоновая задача выключена. Одну просрочку записываем вручную, чтобы проверить и сохранённый, и вычисленный OVERDUE.
         connection(config).use { sql ->
             sql.prepareStatement("UPDATE reservations SET status = 'OVERDUE' WHERE id = ?").use { statement ->
                 statement.setObject(1, UUID.fromString(lastId))

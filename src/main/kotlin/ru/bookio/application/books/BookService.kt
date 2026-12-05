@@ -96,14 +96,13 @@ class BookService(
 
     suspend fun archive(id: UUID) = withContext(dbDispatcher) {
         bookWrite.run(id) { book, now ->
-            if (book.archivedAt == null) {
-                if (book.occupancy.committed > 0) throw BookConflict(BookConflictCode.BOOK_HAS_ACTIVE_RESERVATIONS)
-                repository.update(book.copy(
-                    fields = book.fields.copy(acceptingReservations = false),
-                    updatedAt = now,
-                    archivedAt = now,
-                ))
-            }
+            if (book.archivedAt != null) return@run
+            if (book.occupancy.committed > 0) throw BookConflict(BookConflictCode.BOOK_HAS_ACTIVE_RESERVATIONS)
+            repository.update(book.copy(
+                fields = book.fields.copy(acceptingReservations = false),
+                updatedAt = now,
+                archivedAt = now,
+            ))
         }
     }
 
@@ -123,7 +122,7 @@ class BookService(
             try {
                 saved = block()
             } catch (conflict: IsbnWriteConflict) {
-                // The failed transaction has rolled back. Retry if the other writer already freed the ISBN.
+                // Транзакция уже откатилась. Повторяем запись, только если другая операция успела освободить ISBN.
                 val owner = repository.transaction(readOnly = true) { repository.findIsbnOwner(conflict.isbn) }
                 if (owner != null) throw IsbnAlreadyExists(owner.bookId, owner.archived)
                 ensureActive()

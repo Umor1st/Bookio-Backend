@@ -51,7 +51,7 @@ fun main(args: Array<String>) {
         args.contentEquals(arrayOf("create-librarian")) -> exitProcess(runCreateLibrarian(env))
         args.contentEquals(arrayOf("update-librarian")) -> exitProcess(runUpdateLibrarian(env))
         else -> {
-            System.err.println("Usage: Bookio-Backend [create-librarian|update-librarian]")
+            System.err.println("Использование: Bookio-Backend [create-librarian|update-librarian]")
             exitProcess(2)
         }
     }

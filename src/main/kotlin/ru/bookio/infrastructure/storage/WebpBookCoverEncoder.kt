@@ -65,7 +65,7 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
         try {
             MemoryCacheImageInputStream(ByteArrayInputStream(image)).use {
                 reader.setInput(it, false, true)
-                // The JPEG reader can otherwise return partial pixels after a truncated stream.
+                // При обрыве потока JPEG декодер может вернуть неполное изображение, выдав только предупреждение.
                 reader.addIIOReadWarningListener { _, _ -> invalidImage() }
                 val width = reader.getWidth(0)
                 val height = reader.getHeight(0)
@@ -75,7 +75,7 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
         } catch (failure: IOException) {
             invalidImage(failure)
         } catch (failure: RuntimeException) {
-            // ImageIO plug-ins also report malformed data using unchecked exceptions.
+            // Плагины ImageIO могут сообщить о повреждённых данных через RuntimeException.
             if (failure is CoverError) throw failure
             invalidImage(failure)
         } finally {
@@ -84,7 +84,7 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
     }
 
     private fun verifyPngChunks(image: ByteArray) {
-        // ImageIO does not verify every CRC or require the final IEND chunk.
+        // ImageIO может принять PNG с неверной контрольной суммой или без завершающего блока IEND.
         val buffer = ByteBuffer.wrap(image)
         val crc = CRC32()
         var offset = PNG_SIGNATURE.size

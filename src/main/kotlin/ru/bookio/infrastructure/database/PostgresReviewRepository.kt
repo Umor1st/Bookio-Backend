@@ -36,7 +36,7 @@ internal fun loadBookRatings(bookIds: List<Uuid>): Map<Uuid, BookRating> =
         .associate { it[Reviews.bookId] to BookRating(checkNotNull(it[ratingSum]), it[reviewCount]) }
 
 internal fun bookRatingOrderKey(bookId: Column<Uuid>): Expression<BigDecimal?> {
-    // At scale 40, distinct ratios of Long sums and counts still sort distinctly.
+    // Сорока знаков после запятой достаточно, чтобы разные отношения сумм к числу оценок (Long) не слились при сортировке.
     val decimal = DecimalColumnType(60, 40)
     val average = ratingSum.castTo(decimal) / reviewCount.castTo(decimal)
     val rating = Reviews.select(average).where { Reviews.bookId eq bookId }.groupBy(Reviews.bookId)

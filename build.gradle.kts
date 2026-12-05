@@ -1,3 +1,7 @@
+import java.net.URI
+import org.gradle.jvm.application.scripts.JavaAppStartScriptGenerationDetails
+import org.gradle.jvm.application.scripts.ScriptGenerator
+
 plugins {
     alias(libs.plugins.kotlin.jvm)
     application
@@ -43,3 +47,37 @@ dependencies {
 }
 
 tasks.test { useJUnitPlatform() }
+
+val windowsClasspathJarName = "bookio-windows-classpath.jar"
+val windowsClasspathEntries = tasks.startScripts.map { scripts ->
+    checkNotNull(scripts.classpath).joinToString(" ") { jar ->
+        URI(null, null, jar.name, null).toASCIIString()
+    }
+}
+val windowsClasspathJar = tasks.register<Jar>("windowsClasspathJar") {
+    archiveFileName.set(windowsClasspathJarName)
+    val classpathEntries = windowsClasspathEntries
+    inputs.property("classpathEntries", classpathEntries)
+    doFirst {
+        manifest.attributes("Class-Path" to classpathEntries.get())
+    }
+}
+
+tasks.startScripts {
+    // Один JAR с манифестом сохраняет порядок зависимостей и укладывается в лимит cmd.exe.
+    val classpathJarName = windowsClasspathJarName
+    inputs.property("windowsClasspathJarName", classpathJarName)
+    val defaultWindowsGenerator = windowsStartScriptGenerator
+    windowsStartScriptGenerator = ScriptGenerator { details, writer ->
+        val windowsDetails = object : JavaAppStartScriptGenerationDetails by details {
+            override fun getClasspath() = listOf("lib/$classpathJarName")
+        }
+        defaultWindowsGenerator.generateScript(windowsDetails, writer)
+    }
+}
+
+distributions.main {
+    contents.into("lib") {
+        from(windowsClasspathJar)
+    }
+}

@@ -16,11 +16,11 @@ internal class BookWrite(private val books: BookRepository, private val clock: C
     fun <T> run(resolveBookId: () -> UUID, block: (Book, Instant) -> T): T = books.transaction {
         val id = resolveBookId()
         if (!books.lock(id)) throw BookNotFound()
-        // PostgreSQL timestamps have microsecond precision. Do not round a cutoff forward.
+        // PostgreSQL хранит время с точностью до микросекунд. Округление вверх захватило бы ещё не наступивший срок.
         val now = clock.instant().truncatedTo(ChronoUnit.MICROS)
         books.expirePickupReservations(id, now)
         val book = checkNotNull(books.find(id, now))
-        // Persist expired pickups even when a subsequent business check rejects the command.
+        // Фиксируем истечение срока получения, даже если бизнес-проверка отклонит операцию.
         try {
             Result.success(block(book, now))
         } catch (error: BookConflict) {
