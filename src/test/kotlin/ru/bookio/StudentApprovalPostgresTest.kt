@@ -20,7 +20,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import kotlin.test.*
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import org.testcontainers.postgresql.PostgreSQLContainer
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
@@ -32,13 +31,12 @@ import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.AuthRepository
 import ru.bookio.domain.repository.StudentRepository
-import ru.bookio.infrastructure.database.DatabaseConfig
 import ru.bookio.infrastructure.database.DatabaseConnection
 import ru.bookio.infrastructure.database.PostgresAuthRepository
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
 
-class StudentApprovalPostgresTest {
+class StudentApprovalPostgresTest : PostgresIntegrationTest() {
     private val now = Instant.parse("2026-01-01T12:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
     private val passwords = BCryptPasswordHasher()
@@ -300,15 +298,12 @@ class StudentApprovalPostgresTest {
 
     private fun withPostgres(block: suspend CoroutineScope.(DatabaseConnection, PostgresAuthRepository) -> Unit) =
         runBlocking {
-            PostgreSQLContainer("postgres:17").use { postgres ->
-                postgres.start()
-                val config = DatabaseConfig(postgres.host, postgres.firstMappedPort, postgres.databaseName, postgres.username, postgres.password)
-                DatabaseConnection.open(config).use { db ->
-                    val repo = PostgresAuthRepository(db.database)
-                    val create = CreateLibrarian(repo, passwords, clock)
-                    assertEquals(CreateLibrarianResult.CREATED, create.execute("librarian", "Library", "User", null, "password"))
-                    coroutineScope { block(db, repo) }
-                }
+            val config = databaseConfig
+            DatabaseConnection.open(config).use { db ->
+                val repo = PostgresAuthRepository(db.database)
+                val create = CreateLibrarian(repo, passwords, clock)
+                assertEquals(CreateLibrarianResult.CREATED, create.execute("librarian", "Library", "User", null, "password"))
+                coroutineScope { block(db, repo) }
             }
         }
 

@@ -18,7 +18,6 @@ import java.util.UUID
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import org.testcontainers.postgresql.PostgreSQLContainer
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
@@ -35,7 +34,7 @@ import ru.bookio.infrastructure.scheduler.startReservationTransitions
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
 
-class ReservationPostgresTest {
+class ReservationPostgresTest : PostgresIntegrationTest() {
     private val clock = object : Clock() {
         @Volatile var now: Instant = Instant.parse("2026-01-01T12:00:00Z")
         override fun instant() = now
@@ -978,34 +977,31 @@ class ReservationPostgresTest {
     private fun withReservationService(
         block: suspend ApplicationTestBuilder.(DatabaseConfig, AuthService, StudentService, ReservationService) -> Unit,
     ) {
-        PostgreSQLContainer("postgres:17").use { postgres ->
-            postgres.start()
-            val config = DatabaseConfig(postgres.host, postgres.firstMappedPort, postgres.databaseName, postgres.username, postgres.password)
-            DatabaseConnection.open(config).use { db ->
-                val repository = PostgresAuthRepository(db.database)
-                val passwords = BCryptPasswordHasher()
-                val create = CreateLibrarian(repository, passwords, clock)
-                assertEquals(CreateLibrarianResult.CREATED, create.execute("librarian", "Library", "User", null, "password"))
-                val auth = AuthService(repository, passwords, SecureTokens(), clock)
-                val students = StudentService(repository, clock)
-                val bookRepository = PostgresBookRepository(db.database)
-                val favoriteRepository = PostgresFavoriteRepository(bookRepository)
-                val reviewRepository = PostgresReviewRepository()
-                val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
-                val reservationService = ReservationService(bookRepository, reservationRepository, clock)
-                testApplication {
-                    application {
-                        configureServer(
-                            auth, students = students,
-                            books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository),
-                            reservations = reservationService,
-                            favorites = FavoriteService(bookRepository, favoriteRepository, clock),
-                            reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock),
-                        )
-                    }
-                    startApplication()
-                    block(config, auth, students, reservationService)
+        val config = databaseConfig
+        DatabaseConnection.open(config).use { db ->
+            val repository = PostgresAuthRepository(db.database)
+            val passwords = BCryptPasswordHasher()
+            val create = CreateLibrarian(repository, passwords, clock)
+            assertEquals(CreateLibrarianResult.CREATED, create.execute("librarian", "Library", "User", null, "password"))
+            val auth = AuthService(repository, passwords, SecureTokens(), clock)
+            val students = StudentService(repository, clock)
+            val bookRepository = PostgresBookRepository(db.database)
+            val favoriteRepository = PostgresFavoriteRepository(bookRepository)
+            val reviewRepository = PostgresReviewRepository()
+            val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
+            val reservationService = ReservationService(bookRepository, reservationRepository, clock)
+            testApplication {
+                application {
+                    configureServer(
+                        auth, students = students,
+                        books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository),
+                        reservations = reservationService,
+                        favorites = FavoriteService(bookRepository, favoriteRepository, clock),
+                        reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock),
+                    )
                 }
+                startApplication()
+                block(config, auth, students, reservationService)
             }
         }
     }

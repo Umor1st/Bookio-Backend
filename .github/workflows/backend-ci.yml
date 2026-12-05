@@ -28,7 +28,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Сборка, тестирование и подготовка дистрибутива
-        run: ./gradlew build installDist --no-daemon
+        run: ./gradlew check installDist --no-daemon
 
       - name: Настройка Docker Buildx
         uses: docker/setup-buildx-action@v4
