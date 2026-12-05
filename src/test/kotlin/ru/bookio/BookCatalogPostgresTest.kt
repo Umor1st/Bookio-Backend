@@ -27,7 +27,6 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 import org.junit.jupiter.api.io.TempDir
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import org.testcontainers.postgresql.PostgreSQLContainer
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
@@ -46,7 +45,7 @@ import ru.bookio.infrastructure.security.SecureTokens
 import ru.bookio.infrastructure.storage.FileBookCoverStorage
 import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
 
-class BookCatalogPostgresTest {
+class BookCatalogPostgresTest : PostgresIntegrationTest() {
     @TempDir
     lateinit var coverDirectory: Path
 
@@ -424,16 +423,13 @@ class BookCatalogPostgresTest {
     }
 
     private fun withCatalog(block: suspend (DatabaseConnection, AuthService, StudentService) -> Unit) = runBlocking {
-        PostgreSQLContainer("postgres:17").use { postgres ->
-            postgres.start()
-            val config = DatabaseConfig(postgres.host, postgres.firstMappedPort, postgres.databaseName, postgres.username, postgres.password)
-            DatabaseConnection.open(config).use { db ->
-                val repo = PostgresAuthRepository(db.database)
-                val passwords = BCryptPasswordHasher()
-                val created = CreateLibrarian(repo, passwords, clock).execute("librarian", "Library", "User", null, "password")
-                assertEquals(CreateLibrarianResult.CREATED, created)
-                block(db, AuthService(repo, passwords, SecureTokens(), clock), StudentService(repo, clock))
-            }
+        val config = databaseConfig
+        DatabaseConnection.open(config).use { db ->
+            val repo = PostgresAuthRepository(db.database)
+            val passwords = BCryptPasswordHasher()
+            val created = CreateLibrarian(repo, passwords, clock).execute("librarian", "Library", "User", null, "password")
+            assertEquals(CreateLibrarianResult.CREATED, created)
+            block(db, AuthService(repo, passwords, SecureTokens(), clock), StudentService(repo, clock))
         }
     }
 
