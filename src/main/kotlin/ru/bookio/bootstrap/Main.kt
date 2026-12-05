@@ -16,6 +16,7 @@ import ru.bookio.application.reservations.ReservationService
 import ru.bookio.application.reviews.ReviewService
 import ru.bookio.application.students.StudentService
 import ru.bookio.infrastructure.database.*
+import ru.bookio.infrastructure.scheduler.startReservationTransitions
 import ru.bookio.infrastructure.security.*
 import ru.bookio.infrastructure.storage.FileBookCoverStorage
 import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
@@ -77,6 +78,7 @@ private fun startServer(config: AppConfig) {
                 students = students, books = books, covers = covers, publicOrigin = config.publicOrigin,
                 reservations = reservations, favorites = favorites, reviews = reviews,
             )
+            startReservationTransitions(runPass = reservations::applyDueTransitions)
         }.start(wait = true)
     }
 }

@@ -7,6 +7,8 @@ import ru.bookio.domain.model.*
 class ActiveReservationWriteConflict(cause: Throwable) : RuntimeException(cause)
 
 interface ReservationRepository {
+    fun findBooksWithDueTransitions(now: Instant): List<UUID>
+    fun markOverdueLoans(bookId: UUID, now: Instant)
     fun hasOverdue(studentId: UUID, now: Instant): Boolean
     fun hasActive(studentId: UUID, bookId: UUID): Boolean
     fun hasIssued(studentId: UUID, bookId: UUID): Boolean

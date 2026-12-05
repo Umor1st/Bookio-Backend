@@ -5,6 +5,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.BookWrite
 import ru.bookio.application.books.requireValidPage
@@ -27,6 +28,23 @@ class ReservationService(
     private val bookWrite = BookWrite(books, clock)
     private val active = ReservationStatus.entries.filter { it.active }.toSet()
     private val closed = ReservationStatus.entries.filterNot { it.active }.toSet()
+
+    suspend fun applyDueTransitions(): Unit = withContext(dispatcher) {
+        val bookIds = books.transaction(readOnly = true) {
+            reservations.findBooksWithDueTransitions(clock.instant())
+        }
+        for (bookId in bookIds) {
+            ensureActive()
+            books.transaction {
+                if (!books.lock(bookId)) return@transaction
+                ensureActive()
+                val now = clock.instant()
+                // Both updates recheck the stored status and deadline after acquiring the book lock.
+                books.expirePickupReservations(bookId, now)
+                reservations.markOverdueLoans(bookId, now)
+            }
+        }
+    }
 
     suspend fun create(studentId: UUID, bookId: UUID, durationDays: Int): ReservationView = withContext(dispatcher) {
         if (durationDays != 14 && durationDays != 28) throw ReservationError(INVALID_DURATION)
