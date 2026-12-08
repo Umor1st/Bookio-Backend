@@ -28,6 +28,16 @@ data class StudentPatch(
     val classLetter: String?,
 )
 
+internal fun StudentPatch.validated(): StudentPatch {
+    grade?.let(AuthInputRules::requireGrade)
+    return copy(
+        lastName = lastName?.let(AuthInputRules::name),
+        firstName = firstName?.let(AuthInputRules::name),
+        middleName = middleName?.let { MiddleNameChange(AuthInputRules.middleName(it.value)) },
+        classLetter = classLetter?.let { AuthInputRules.field(it, 5) },
+    )
+}
+
 class StudentService(private val repository: StudentRepository, private val clock: Clock) {
     private val dbDispatcher = Dispatchers.IO.limitedParallelism(5)
 
@@ -51,20 +61,16 @@ class StudentService(private val repository: StudentRepository, private val cloc
         if (patch.lastName == null && patch.firstName == null && patch.middleName == null &&
             patch.grade == null && patch.classLetter == null
         ) AuthInputRules.invalid()
-        patch.grade?.let(AuthInputRules::requireGrade)
-        val lastName = patch.lastName?.let(AuthInputRules::name)
-        val firstName = patch.firstName?.let(AuthInputRules::name)
-        val classLetter = patch.classLetter?.let { AuthInputRules.field(it, 5) }
-        val middleName = AuthInputRules.middleName(patch.middleName?.value)
+        val changes = patch.validated()
         repository.transaction {
             val student = repository.findStudent(id, clock.instant(), lock = true)
                 ?: throw StudentError(StudentErrorCode.STUDENT_NOT_FOUND)
             val updated = student.copy(
-                lastName = lastName ?: student.lastName,
-                firstName = firstName ?: student.firstName,
-                middleName = if (patch.middleName == null) student.middleName else middleName,
-                grade = patch.grade ?: student.grade,
-                classLetter = classLetter ?: student.classLetter,
+                lastName = changes.lastName ?: student.lastName,
+                firstName = changes.firstName ?: student.firstName,
+                middleName = if (changes.middleName == null) student.middleName else changes.middleName.value,
+                grade = changes.grade ?: student.grade,
+                classLetter = changes.classLetter ?: student.classLetter,
             )
             repository.updateStudentProfile(updated, clock.instant())
             updated

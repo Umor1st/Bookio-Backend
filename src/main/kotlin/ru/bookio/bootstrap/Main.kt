@@ -52,8 +52,9 @@ fun main(args: Array<String>) {
         args.isEmpty() -> startServer(AppConfig.fromEnvironment(env))
         args.contentEquals(arrayOf("create-librarian")) -> exitProcess(runCreateLibrarian(env))
         args.contentEquals(arrayOf("update-librarian")) -> exitProcess(runUpdateLibrarian(env))
+        args.contentEquals(arrayOf("update-student")) -> exitProcess(runUpdateStudent(env))
         else -> {
-            System.err.println("Использование: Bookio-Backend [create-librarian|update-librarian]")
+            System.err.println("Использование: Bookio-Backend [create-librarian|update-librarian|update-student]")
             exitProcess(2)
         }
     }
