@@ -163,8 +163,12 @@ class PostgresAuthRepository(private val database: Database) : AccountDeletionRe
         statement[Users.updatedAt] = now
     }
     override fun saveUser(user: User, now: Instant, existing: Boolean) {
-        if (existing) Users.update({ Users.id eq user.id.toKotlinUuid() }) {
-            setUserFields(it, user, now)
+        if (existing) {
+            val updated = Users.update({ (Users.id eq user.id.toKotlinUuid()) and Users.deletedAt.isNull() }) {
+                it[login] = user.login
+                setUserFields(it, user, now)
+            }
+            check(updated == 1)
         } else Users.insert {
             setNewUserFields(it, user, now)
         }
