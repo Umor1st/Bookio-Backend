@@ -15,7 +15,7 @@ interface BookRepository {
     fun find(id: UUID, now: Instant): Book?
     fun isArchived(id: UUID): Boolean?
     fun lock(id: UUID): Boolean
-    fun expirePickupReservations(id: UUID, now: Instant)
+    fun expirePickupReservations(id: UUID, now: Instant, studentId: UUID? = null)
     fun findIsbnOwner(isbn: String): IsbnOwner?
     fun hasCover(key: String): Boolean
     fun insert(book: Book)

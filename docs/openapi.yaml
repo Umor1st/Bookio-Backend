@@ -185,6 +185,65 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalServerError"
+  /api/v1/auth/me/delete:
+    post:
+      tags:
+        - Auth
+      operationId: deleteOwnAccount
+      summary: Удалить свой аккаунт
+      description: >
+        Удаляет аккаунт ученика по действующей Bearer-сессии после проверки текущего пароля.
+        Действующие брони и незакрытые выдачи блокируют удаление. Истёкший срок получения учитывается
+        сразу, без ожидания фонового прохода. При успехе удаляются данные профиля, учётные данные,
+        избранное и рецензии, а все сессии прекращают действовать. Закрытая история сохраняется
+        с техническим идентификатором ученика, без его прежних данных и пояснения к отказу.
+        Повтор со старым токеном возвращает INVALID_SESSION. Логин можно зарегистрировать с новым ID.
+      x-allowed-roles:
+        - STUDENT
+      x-required-account-status:
+        - PENDING
+        - ACTIVE
+        - REJECTED
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteOwnAccountRequest"
+      x-error-codes:
+        "400": [INVALID_DATA]
+        "401": [INVALID_SESSION, INVALID_CREDENTIALS]
+        "403": [FORBIDDEN]
+        "409": [ACCOUNT_HAS_ACTIVE_RESERVATIONS]
+        "415": [UNSUPPORTED_MEDIA_TYPE]
+        "500": [INTERNAL_ERROR]
+      responses:
+        "204":
+          description: Аккаунт удалён. Тело отсутствует.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Сессия недействительна или передан неверный текущий пароль.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Самоудаление доступно только ученикам.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Сначала отмените действующие брони и верните выданные книги.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
   /api/v1/books:
     get:
       tags:
@@ -1846,6 +1905,7 @@ components:
         - ISBN_ALREADY_EXISTS
         - INVALID_ACCOUNT_STATE
         - INVALID_CREDENTIALS
+        - ACCOUNT_HAS_ACTIVE_RESERVATIONS
         - INVALID_DATA
         - INTERNAL_ERROR
         - UNSUPPORTED_MEDIA_TYPE
@@ -2488,6 +2548,29 @@ components:
         - "coverUrl"
         - "archived"
       additionalProperties: false
+    DeleteOwnAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [password]
+      properties:
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 64
+          pattern: '^[!-~]{8,64}$'
+    DeletedStudentBrief:
+      type: object
+      description: Техническая запись для отображения в закрытой истории как «Удалённый ученик».
+      additionalProperties: false
+      required: [id, deleted]
+      properties:
+        id:
+          type: string
+          format: uuid
+        deleted:
+          type: boolean
+          const: true
     StudentBrief:
       type: object
       description: >
@@ -2660,11 +2743,13 @@ components:
           type:
             - "string"
             - "null"
-          description: "Необязательное пояснение отказа. В других статусах null."
+          description: "Необязательное пояснение отказа. В других статусах и для удалённого ученика null."
           minLength: 1
           maxLength: 500
         student:
-          $ref: "#/components/schemas/StudentBrief"
+          oneOf:
+            - $ref: "#/components/schemas/StudentBrief"
+            - $ref: "#/components/schemas/DeletedStudentBrief"
       required:
         - "id"
         - "bookId"

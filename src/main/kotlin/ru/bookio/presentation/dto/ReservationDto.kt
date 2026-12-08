@@ -1,6 +1,7 @@
 package ru.bookio.presentation.dto
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 internal data class BookBriefDto(
@@ -57,5 +58,5 @@ internal data class LibrarianReservationDto(
     val closeReason: String?,
     val book: BookBriefDto,
     val rejectionReason: String?,
-    val student: StudentBriefDto,
+    val student: JsonObject,
 )

@@ -9,6 +9,7 @@ import java.time.Clock
 import kotlin.system.exitProcess
 import kotlinx.serialization.json.Json
 import ru.bookio.application.auth.AuthService
+import ru.bookio.application.auth.DeleteOwnAccount
 import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.BookService
 import ru.bookio.application.favorites.FavoriteService
@@ -33,11 +34,12 @@ fun Application.configureServer(
     reservations: ReservationService? = null,
     favorites: FavoriteService? = null,
     reviews: ReviewService? = null,
+    deleteAccount: DeleteOwnAccount? = null,
 ) {
     install(ContentNegotiation) { json(Json { explicitNulls = true; encodeDefaults = true }) }
     installApiErrors()
     healthRoutes()
-    authRoutes(auth, limiter, trustedProxyAddress)
+    authRoutes(auth, limiter, trustedProxyAddress, deleteAccount)
     if (students != null) studentRoutes(auth, students)
     if (books != null) bookRoutes(auth, books, covers, publicOrigin)
     if (reservations != null) reservationRoutes(auth, reservations, publicOrigin)
@@ -61,22 +63,25 @@ private fun startServer(config: AppConfig) {
     DatabaseConnection.open(config.database).use { connection ->
         val repository = PostgresAuthRepository(connection.database)
         val clock = Clock.systemUTC()
-        val auth = AuthService(repository, BCryptPasswordHasher(), SecureTokens(), clock)
+        val passwords = BCryptPasswordHasher()
+        val tokens = SecureTokens()
+        val auth = AuthService(repository, passwords, tokens, clock)
         val students = StudentService(repository, clock)
         val bookRepository = PostgresBookRepository(connection.database)
         val favoriteRepository = PostgresFavoriteRepository(bookRepository)
         val reviewRepository = PostgresReviewRepository()
         val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
         val books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository)
-        val reservations = ReservationService(bookRepository, reservationRepository, clock)
-        val favorites = FavoriteService(bookRepository, favoriteRepository, clock)
-        val reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock)
+        val reservations = ReservationService(bookRepository, reservationRepository, clock, repository)
+        val favorites = FavoriteService(bookRepository, favoriteRepository, clock, repository)
+        val reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock, repository)
+        val deleteAccount = DeleteOwnAccount(repository, bookRepository, reservationRepository, passwords, tokens, clock)
         val covers = BookCoverService(bookRepository, FileBookCoverStorage(config.coverStoragePath), WebpBookCoverEncoder(), clock)
         embeddedServer(Netty, port = config.port, host = "0.0.0.0") {
             configureServer(
                 auth, trustedProxyAddress = config.authTrustedProxyAddress,
                 students = students, books = books, covers = covers, publicOrigin = config.publicOrigin,
-                reservations = reservations, favorites = favorites, reviews = reviews,
+                reservations = reservations, favorites = favorites, reviews = reviews, deleteAccount = deleteAccount,
             )
             startReservationTransitions(runPass = reservations::applyDueTransitions)
         }.start(wait = true)

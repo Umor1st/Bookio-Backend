@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.requireValidPage
+import ru.bookio.application.students.requireActiveForUpdate
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.error.BookNotFound
@@ -15,6 +16,7 @@ import ru.bookio.domain.model.Review
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.repository.ReviewRepository
+import ru.bookio.domain.repository.StudentRepository
 
 data class ReviewResult(val myReview: Review?, val rating: BookRating)
 
@@ -23,6 +25,7 @@ class ReviewService(
     private val reservations: ReservationRepository,
     private val reviews: ReviewRepository,
     private val clock: Clock,
+    private val students: StudentRepository,
 ) {
     private val dispatcher = Dispatchers.IO.limitedParallelism(5)
 
@@ -40,6 +43,7 @@ class ReviewService(
             throw AuthError(AuthErrorCode.INVALID_DATA)
         }
         books.transaction {
+            students.requireActiveForUpdate(studentId, clock.instant())
             if (!books.lock(bookId) || books.isArchived(bookId) != false) throw BookNotFound()
             if (!reservations.hasIssued(studentId, bookId)) throw ReviewNotAllowed()
             val existing = reviews.find(studentId, bookId)
@@ -57,6 +61,7 @@ class ReviewService(
 
     suspend fun delete(studentId: UUID, bookId: UUID): ReviewResult = withContext(dispatcher) {
         books.transaction {
+            students.requireActiveForUpdate(studentId, clock.instant())
             if (!books.lock(bookId)) throw BookNotFound()
             reviews.delete(studentId, bookId)
             ReviewResult(null, reviews.rating(bookId))

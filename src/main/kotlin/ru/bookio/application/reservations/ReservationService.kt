@@ -9,6 +9,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.BookWrite
 import ru.bookio.application.books.requireValidPage
+import ru.bookio.application.students.requireActiveForUpdate
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.error.BookNotFound
@@ -18,11 +19,13 @@ import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.ActiveReservationWriteConflict
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
+import ru.bookio.domain.repository.StudentRepository
 
 class ReservationService(
     private val books: BookRepository,
     private val reservations: ReservationRepository,
     private val clock: Clock,
+    private val students: StudentRepository,
 ) {
     private val dispatcher = Dispatchers.IO.limitedParallelism(5)
     private val bookWrite = BookWrite(books, clock)
@@ -49,7 +52,10 @@ class ReservationService(
     suspend fun create(studentId: UUID, bookId: UUID, durationDays: Int): ReservationView = withContext(dispatcher) {
         requireValidDuration(durationDays)
         try {
-            bookWrite.run(bookId) { book, now ->
+            bookWrite.run(resolveBookId = {
+                students.requireActiveForUpdate(studentId, clock.instant())
+                bookId
+            }) { book, now ->
                 if (book.archivedAt != null) throw BookNotFound()
                 if (reservations.hasOverdue(studentId, now)) throw ReservationError(OVERDUE_BLOCK)
                 if (reservations.hasActive(studentId, bookId)) throw ReservationError(ACTIVE_RESERVATION_EXISTS)
@@ -138,8 +144,9 @@ class ReservationService(
         studentId: UUID? = null,
         transition: (Reservation, Instant) -> Reservation,
     ): ReservationView = withContext(dispatcher) {
-        // До блокировки книги узнаём только её ID. Состояние заявки проверяем уже под блокировкой.
+        // Состояние заявки проверяем под блокировкой книги. При отмене учеником сначала блокируем его запись.
         bookWrite.run(resolveBookId = {
+            if (studentId != null) students.requireActiveForUpdate(studentId, clock.instant())
             reservations.findBookId(id, studentId) ?: throw ReservationError(RESERVATION_NOT_FOUND)
         }) { _, now ->
             val current = reservations.find(id, studentId, now) ?: throw ReservationError(RESERVATION_NOT_FOUND)

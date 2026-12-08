@@ -16,7 +16,7 @@ import ru.bookio.domain.model.CatalogPageRequest
 import ru.bookio.domain.model.Review
 import ru.bookio.domain.repository.ReviewRepository
 
-private object Reviews : Table("reviews") {
+internal object Reviews : Table("reviews") {
     val id = uuid("id")
     val studentId = uuid("student_id")
     val bookId = uuid("book_id")
@@ -101,8 +101,8 @@ class PostgresReviewRepository : ReviewRepository {
     private fun toReview(row: ResultRow) = Review(
         id = row[Reviews.id].toJavaUuid(),
         bookId = row[Reviews.bookId].toJavaUuid(),
-        firstName = row[Users.firstName],
-        lastName = row[Users.lastName],
+        firstName = checkNotNull(row[Users.firstName]),
+        lastName = checkNotNull(row[Users.lastName]),
         rating = row[Reviews.rating],
         text = row[Reviews.body],
         createdAt = row[Reviews.createdAt].toInstant(),

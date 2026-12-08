@@ -25,6 +25,8 @@ internal fun Application.installApiErrors() {
                 AuthErrorCode.LOGIN_ALREADY_EXISTS -> HttpStatusCode.Conflict to "This login is already in use."
                 AuthErrorCode.FORBIDDEN -> HttpStatusCode.Forbidden to "This role cannot perform the operation."
                 AuthErrorCode.ACCOUNT_NOT_APPROVED -> HttpStatusCode.Forbidden to "This operation requires an active account."
+                AuthErrorCode.ACCOUNT_HAS_ACTIVE_RESERVATIONS ->
+                    HttpStatusCode.Conflict to "Cancel active reservations and return borrowed books before deleting the account."
             }
             call.respond(status, ErrorResponse(ErrorBody(error.code.name, message)))
         }

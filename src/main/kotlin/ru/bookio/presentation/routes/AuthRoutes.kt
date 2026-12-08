@@ -6,6 +6,7 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import ru.bookio.application.auth.AuthService
+import ru.bookio.application.auth.DeleteOwnAccount
 import ru.bookio.domain.error.*
 import ru.bookio.presentation.dto.*
 import ru.bookio.presentation.mapper.*
@@ -18,7 +19,7 @@ private fun ApplicationCall.authClientAddress(trustedProxyAddress: String?): Str
     return peer
 }
 
-fun Application.authRoutes(auth: AuthService, limiter: AuthRateLimiter, trustedProxyAddress: String?) {
+fun Application.authRoutes(auth: AuthService, limiter: AuthRateLimiter, trustedProxyAddress: String?, deleteAccount: DeleteOwnAccount?) {
     routing {
         route("/api/v1/auth") {
             post("/register") {
@@ -32,6 +33,11 @@ fun Application.authRoutes(auth: AuthService, limiter: AuthRateLimiter, trustedP
             }
             post("/logout") { auth.logout(call.bearerToken()); call.respond(HttpStatusCode.NoContent) }
             get("/me") { call.respond(auth.me(call.bearerToken()).toDto()) }
+            if (deleteAccount != null) post("/me/delete") {
+                val token = call.bearerToken()
+                deleteAccount.execute(token) { call.receiveJson<DeleteOwnAccountRequest>().password }
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
     }
 }

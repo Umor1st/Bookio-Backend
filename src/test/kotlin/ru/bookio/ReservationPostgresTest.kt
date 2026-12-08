@@ -21,6 +21,7 @@ import kotlinx.serialization.json.*
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
+import ru.bookio.application.auth.DeleteOwnAccount
 import ru.bookio.application.books.BookService
 import ru.bookio.application.favorites.FavoriteService
 import ru.bookio.application.reservations.ReservationService
@@ -28,6 +29,7 @@ import ru.bookio.application.reviews.ReviewService
 import ru.bookio.application.students.StudentApprovalDecision
 import ru.bookio.application.students.StudentService
 import ru.bookio.bootstrap.configureServer
+import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.model.Registration
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.scheduler.startReservationTransitions
@@ -44,6 +46,191 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
     private val books = "/api/v1/books"
     private val reservations = "/api/v1/reservations"
     private val favorites = "/api/v1/favorites"
+    private val me = "/api/v1/auth/me"
+
+    @Test
+    fun accountDeletionErasesPrivateDataAndKeepsHistoryEvenAfterReregistration() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        val alice = activeToken(auth, students, "alice")
+        val aliceId = auth.me(alice).id
+        val secondDevice = auth.login("alice", "password").token
+        val bob = activeToken(auth, students, "bob")
+        val book = client.createBook(librarian)
+        val bookPath = "$books/$book"
+
+        client.deleteAccount(librarian).assertError(HttpStatusCode.Forbidden, "FORBIDDEN")
+        client.deleteAccount(alice, "incorrect").assertError(HttpStatusCode.Unauthorized, "INVALID_CREDENTIALS")
+        client.read(me, alice).json(HttpStatusCode.OK)
+
+        suspend fun borrowAndReturn(token: String): String {
+            val id = client.reserve(token, book).json(HttpStatusCode.Created).text("id")
+            client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+            client.decision(id, "issue", librarian).json(HttpStatusCode.OK)
+            client.decision(id, "complete", librarian).json(HttpStatusCode.OK)
+            return id
+        }
+
+        val returned = borrowAndReturn(alice)
+        borrowAndReturn(bob)
+        client.saveReview("$bookPath/my-review", alice, 5, "Alice").json(HttpStatusCode.OK)
+        client.saveReview("$bookPath/my-review", bob, 1, "Bob").json(HttpStatusCode.OK)
+        client.put("$favorites/$book") { bearerAuth(alice) }.assertNoContent()
+        val rejected = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        client.decision(rejected, "reject", librarian, """{"reason":"Private explanation"}""").json(HttpStatusCode.OK)
+        val expired = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
+        val approved = client.decision(expired, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        clock.now = Instant.parse(approved.text("pickupDeadlineAt"))
+
+        val privateHistory = client.read("$reservations/$rejected", librarian).json(HttpStatusCode.OK)
+        assertEquals("Private explanation", privateHistory.text("rejectionReason"))
+        assertEquals(JsonNull, privateHistory.getValue("student").jsonObject["middleName"])
+        val returnedBefore = client.read("$reservations/$returned", librarian).json(HttpStatusCode.OK)
+        connection(config).use { sql ->
+            sql.createStatement().use { statement ->
+                statement.execute("""
+                    CREATE FUNCTION fail_account_deletion() RETURNS trigger LANGUAGE plpgsql AS
+                    'BEGIN RAISE EXCEPTION ''forced account deletion failure''; END;'
+                """.trimIndent())
+                statement.execute("""
+                    CREATE TRIGGER fail_account_deletion BEFORE UPDATE ON users FOR EACH ROW
+                    WHEN (NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION fail_account_deletion()
+                """.trimIndent())
+            }
+        }
+        client.deleteAccount(alice).assertError(HttpStatusCode.InternalServerError, "INTERNAL_ERROR")
+        for (token in listOf(alice, secondDevice)) client.read(me, token).json(HttpStatusCode.OK)
+        assertEquals(book, client.read(favorites, alice).json(HttpStatusCode.OK).ids().single())
+        assertRating(client.read(bookPath, alice).json(HttpStatusCode.OK), 3.0, 2)
+        assertEquals(privateHistory, client.read("$reservations/$rejected", librarian).json(HttpStatusCode.OK))
+        assertStoredStatus(config, expired, "APPROVED")
+        connection(config).use { sql ->
+            sql.createStatement().use { it.execute("DROP TRIGGER fail_account_deletion ON users") }
+        }
+
+        client.deleteAccount(alice).assertNoContent()
+        for (token in listOf(alice, secondDevice)) client.read(me, token).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.deleteAccount(alice).assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+        client.read("/api/v1/students/$aliceId", librarian).assertError(HttpStatusCode.NotFound, "STUDENT_NOT_FOUND")
+        assertFalse(aliceId.toString() in client.read("/api/v1/students", librarian).json(HttpStatusCode.OK).ids())
+        val oldLogin = assertFailsWith<AuthError> { auth.login("alice", "password") }
+        assertEquals("INVALID_CREDENTIALS", oldLogin.code.name)
+        assertRating(client.read(bookPath, librarian).json(HttpStatusCode.OK), 1.0, 1)
+        assertStoredStatus(config, expired, "COMPLETED", clock.now)
+        connection(config).use { sql ->
+            sql.prepareStatement("""
+                SELECT deleted_at, login, password_hash, last_name, first_name, middle_name, grade, class_letter,
+                    (SELECT count(*) FROM sessions WHERE user_id = users.id),
+                    (SELECT count(*) FROM favorites WHERE student_id = users.id),
+                    (SELECT count(*) FROM reviews WHERE student_id = users.id),
+                    (SELECT rejection_reason FROM reservations WHERE id = ?)
+                FROM users WHERE id = ?
+            """.trimIndent()).use { statement ->
+                statement.setObject(1, UUID.fromString(rejected))
+                statement.setObject(2, aliceId)
+                statement.executeQuery().use { row ->
+                    assertTrue(row.next())
+                    assertNotNull(row.getTimestamp(1))
+                    for (column in 2..8) assertNull(row.getObject(column))
+                    for (column in 9..11) assertEquals(0, row.getInt(column))
+                    assertNull(row.getString(12))
+                }
+            }
+        }
+
+        assertNotEquals(aliceId, auth.register(registration("alice")).user.id)
+        val deletedStudent = buildJsonObject { put("id", aliceId.toString()); put("deleted", true) }
+        val history = client.read("$reservations/$returned", librarian).json(HttpStatusCode.OK)
+        assertEquals(deletedStudent, history["student"])
+        assertEquals(returnedBefore - "student", history - "student")
+        val rejectedHistory = client.read("$reservations?status=REJECTED", librarian).json(HttpStatusCode.OK)
+            .getValue("items").jsonArray.single().jsonObject
+        assertEquals(rejected, rejectedHistory.text("id"))
+        assertEquals(deletedStudent, rejectedHistory["student"])
+        assertEquals(JsonNull, rejectedHistory["rejectionReason"])
+    }
+
+    @Test
+    fun accountDeletionBlocksOpenReservationsAndLoans() = withReservationService { _, auth, students, service ->
+        val librarian = auth.login("librarian", "password").token
+        val token = activeToken(auth, students, "alice")
+        val book = client.createBook(librarian)
+        val id = client.reserve(token, book).json(HttpStatusCode.Created).text("id")
+        suspend fun assertBlocked() =
+            client.deleteAccount(token).assertError(HttpStatusCode.Conflict, "ACCOUNT_HAS_ACTIVE_RESERVATIONS")
+
+        assertBlocked()
+        client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+        assertBlocked()
+        val issued = client.decision(id, "issue", librarian).json(HttpStatusCode.OK)
+        assertBlocked()
+        clock.now = Instant.parse(issued.text("dueAt"))
+        assertBlocked()
+        service.applyDueTransitions()
+        assertBlocked()
+        client.decision(id, "complete", librarian).json(HttpStatusCode.OK)
+
+        val next = client.reserve(token, book).json(HttpStatusCode.Created).text("id")
+        client.decision(next, "cancel", token).json(HttpStatusCode.OK)
+        client.deleteAccount(token).assertNoContent()
+    }
+
+    @Test
+    fun pendingAndRejectedStudentsCanDeleteTheirAccounts() = withServer { _, auth, students ->
+        val pending = auth.register(registration("pending"))
+        val rejected = auth.register(registration("rejected"))
+        students.decide(rejected.user.id, StudentApprovalDecision.REJECT)
+        client.deleteAccount(pending.token).assertNoContent()
+        client.deleteAccount(rejected.token).assertNoContent()
+        assertNotEquals(rejected.user.id, auth.register(registration("rejected")).user.id)
+    }
+
+    @Test
+    fun deletionRechecksSessionAfterWaitingForStudentLock() = withServer { config, auth, _ ->
+        val student = auth.register(registration("alice"))
+        val secondDevice = auth.login("alice", "password")
+        coroutineScope {
+            connection(config).use { lock ->
+                lock.autoCommit = false
+                lock.prepareStatement("SELECT id FROM users WHERE id = ? FOR UPDATE").use { statement ->
+                    statement.setObject(1, student.user.id)
+                    statement.executeQuery().use { assertTrue(it.next()) }
+                }
+                val deletion = async { client.deleteAccount(student.token) }
+                awaitBlockedWriters(config, 1)
+                client.post("/api/v1/auth/logout") { bearerAuth(student.token) }.assertNoContent()
+                lock.commit()
+                deletion.await().assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+            }
+        }
+        client.read(me, secondDevice.token).json(HttpStatusCode.OK)
+    }
+
+    @Test
+    fun deletionSerializesWithReservationCreation() = withServer { config, auth, students ->
+        val librarian = auth.login("librarian", "password").token
+        for (deleteFirst in listOf(true, false)) {
+            val token = activeToken(auth, students, "student-$deleteFirst")
+            val book = client.createBook(librarian)
+            val id = client.reserve(token, book).json(HttpStatusCode.Created).text("id")
+            val approved = client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
+            clock.now = Instant.parse(approved.text("pickupDeadlineAt"))
+            val delete = suspend { client.deleteAccount(token) }
+            val create = suspend { client.reserve(token, book) }
+            if (deleteFirst) {
+                val (deletion, creation) = race(config, book, delete, create, ordered = true)
+                deletion.assertNoContent()
+                creation.assertError(HttpStatusCode.Unauthorized, "INVALID_SESSION")
+                assertEquals(emptyList(), client.read(reservations, librarian).json(HttpStatusCode.OK).ids())
+            } else {
+                val (creation, deletion) = race(config, book, create, delete, ordered = true)
+                deletion.assertError(HttpStatusCode.Conflict, "ACCOUNT_HAS_ACTIVE_RESERVATIONS")
+                val created = creation.json(HttpStatusCode.Created).text("id")
+                assertEquals(listOf(created), client.read(reservations, librarian).json(HttpStatusCode.OK).ids())
+                client.read(me, token).json(HttpStatusCode.OK)
+            }
+            assertStoredStatus(config, id, "COMPLETED", clock.now)
+        }
+    }
 
     @Test
     fun reviewsRequireIssueAndKeepPersonalStateThroughArchive() = withServer { _, auth, students ->
@@ -935,6 +1122,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
         bookId: String,
         first: suspend () -> A,
         second: suspend () -> B,
+        ordered: Boolean = false,
     ) = coroutineScope {
         val (left, right) = connection(config).use { lock ->
             lock.autoCommit = false
@@ -943,29 +1131,34 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
                 statement.executeQuery().use { assertTrue(it.next()) }
             }
             val left = async { first() }
+            if (ordered) awaitBlockedWriters(config, 1)
             val right = async { second() }
-            connection(config).use { observer ->
-                withTimeout(10_000) {
-                    do {
-                        val waiting = observer.createStatement().use { statement ->
-                            statement.executeQuery("""
-                                SELECT count(*) FROM pg_stat_activity
-                                WHERE datname = current_database() AND wait_event_type = 'Lock'
-                                  AND upper(query) LIKE '%FOR UPDATE%'
-                            """.trimIndent()).use { rows ->
-                                check(rows.next())
-                                rows.getInt(1)
-                            }
-                        }
-                        if (waiting >= 2) break
-                        delay(20)
-                    } while (true)
-                }
-            }
+            awaitBlockedWriters(config, 2)
             lock.commit()
             left to right
         }
         left.await() to right.await()
+    }
+
+    private suspend fun awaitBlockedWriters(config: DatabaseConfig, count: Int) {
+        connection(config).use { observer ->
+            withTimeout(10_000) {
+                do {
+                    val waiting = observer.createStatement().use { statement ->
+                        statement.executeQuery("""
+                            SELECT count(*) FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                              AND upper(query) LIKE '%FOR UPDATE%'
+                        """.trimIndent()).use { rows ->
+                            check(rows.next())
+                            rows.getInt(1)
+                        }
+                    }
+                    if (waiting >= count) break
+                    delay(20)
+                } while (true)
+            }
+        }
     }
 
     private fun connection(config: DatabaseConfig) =
@@ -983,21 +1176,23 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
             val passwords = BCryptPasswordHasher()
             val create = CreateLibrarian(repository, passwords, clock)
             assertEquals(CreateLibrarianResult.CREATED, create.execute("librarian", "Library", "User", null, "password"))
-            val auth = AuthService(repository, passwords, SecureTokens(), clock)
+            val tokens = SecureTokens()
+            val auth = AuthService(repository, passwords, tokens, clock)
             val students = StudentService(repository, clock)
             val bookRepository = PostgresBookRepository(db.database)
             val favoriteRepository = PostgresFavoriteRepository(bookRepository)
             val reviewRepository = PostgresReviewRepository()
             val reservationRepository = PostgresReservationRepository(favoriteRepository, reviewRepository)
-            val reservationService = ReservationService(bookRepository, reservationRepository, clock)
+            val reservationService = ReservationService(bookRepository, reservationRepository, clock, repository)
             testApplication {
                 application {
                     configureServer(
                         auth, students = students,
                         books = BookService(bookRepository, favoriteRepository, clock, reservationRepository, reviewRepository),
                         reservations = reservationService,
-                        favorites = FavoriteService(bookRepository, favoriteRepository, clock),
-                        reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock),
+                        favorites = FavoriteService(bookRepository, favoriteRepository, clock, repository),
+                        reviews = ReviewService(bookRepository, reservationRepository, reviewRepository, clock, repository),
+                        deleteAccount = DeleteOwnAccount(repository, bookRepository, reservationRepository, passwords, tokens, clock),
                     )
                 }
                 startApplication()
@@ -1043,6 +1238,12 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
     }
 
     private suspend fun HttpClient.read(path: String, token: String) = get(path) { bearerAuth(token) }
+
+    private suspend fun HttpClient.deleteAccount(token: String, password: String = "password") = post("$me/delete") {
+        bearerAuth(token)
+        contentType(ContentType.Application.Json)
+        setBody(buildJsonObject { put("password", password) }.toString())
+    }
 
     private suspend fun HttpClient.saveReview(path: String, token: String, rating: Int, text: String) = put(path) {
         bearerAuth(token)
