@@ -1,6 +1,12 @@
 package ru.bookio.presentation.mapper
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import ru.bookio.domain.model.BookBrief
+import ru.bookio.domain.model.DeletedStudentBrief
+import ru.bookio.domain.model.ReservationStudent
 import ru.bookio.domain.model.ReservationView
 import ru.bookio.domain.model.StudentBrief
 import ru.bookio.presentation.dto.*
@@ -49,5 +55,13 @@ internal fun ReservationView.toLibrarianDto(publicOrigin: String) = reservation.
 private fun BookBrief.toDto(publicOrigin: String) =
     BookBriefDto(id.toString(), title, authors, coverUrl(coverKey, publicOrigin), archived)
 
-private fun StudentBrief.toDto() =
-    StudentBriefDto(id.toString(), lastName, firstName, middleName, grade, classLetter)
+private fun ReservationStudent.toDto() = when (this) {
+    is StudentBrief -> Json.encodeToJsonElement(
+        StudentBriefDto.serializer(),
+        StudentBriefDto(id.toString(), lastName, firstName, middleName, grade, classLetter),
+    ).jsonObject
+    is DeletedStudentBrief -> buildJsonObject {
+        put("id", id.toString())
+        put("deleted", true)
+    }
+}

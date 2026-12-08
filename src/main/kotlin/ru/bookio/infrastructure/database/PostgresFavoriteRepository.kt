@@ -11,7 +11,7 @@ import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.CatalogPageRequest
 import ru.bookio.domain.repository.FavoriteRepository
 
-private object Favorites : Table("favorites") {
+internal object Favorites : Table("favorites") {
     val studentId = uuid("student_id")
     val bookId = uuid("book_id")
     override val primaryKey = PrimaryKey(studentId, bookId)

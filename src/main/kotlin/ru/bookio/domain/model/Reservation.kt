@@ -34,19 +34,25 @@ data class BookBrief(
     val archived: Boolean,
 )
 
+sealed interface ReservationStudent {
+    val id: UUID
+}
+
 data class StudentBrief(
-    val id: UUID,
+    override val id: UUID,
     val lastName: String,
     val firstName: String,
     val middleName: String?,
     val grade: Int,
     val classLetter: String,
-)
+) : ReservationStudent
+
+data class DeletedStudentBrief(override val id: UUID) : ReservationStudent
 
 data class ReservationView(
     val reservation: Reservation,
     val book: BookBrief,
-    val student: StudentBrief,
+    val student: ReservationStudent,
     val isFavorite: Boolean,
     val hasMyReview: Boolean,
 )

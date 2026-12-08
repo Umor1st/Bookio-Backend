@@ -13,22 +13,23 @@ import org.jetbrains.exposed.v1.javatime.timestamp
 import org.postgresql.util.PSQLException
 import ru.bookio.domain.error.*
 import ru.bookio.domain.model.*
-import ru.bookio.domain.repository.AuthRepository
+import ru.bookio.domain.repository.AccountDeletionRepository
 import ru.bookio.domain.repository.LibrarianRepository
 import ru.bookio.domain.repository.StudentRepository
 
 internal object Users : Table("users") {
-    val id = uuid("id"); val login = varchar("login", 32); val passwordHash = varchar("password_hash", 60)
-    val lastName = varchar("last_name", 100); val firstName = varchar("first_name", 100); val middleName = varchar("middle_name", 100).nullable()
+    val id = uuid("id"); val login = varchar("login", 32).nullable(); val passwordHash = varchar("password_hash", 60).nullable()
+    val lastName = varchar("last_name", 100).nullable(); val firstName = varchar("first_name", 100).nullable(); val middleName = varchar("middle_name", 100).nullable()
     val grade = short("grade").nullable(); val classLetter = varchar("class_letter", 5).nullable()
     val role = varchar("role", 16); val status = varchar("status", 16)
     val createdAt = timestamp("created_at"); val updatedAt = timestamp("updated_at")
+    val deletedAt = timestamp("deleted_at").nullable()
 }
 private object Sessions : Table("sessions") {
     val id = uuid("id"); val userId = uuid("user_id"); val hash = varchar("token_hash", 64)
     val createdAt = timestamp("created_at"); val expiresAt = timestamp("expires_at"); val revokedAt = timestamp("revoked_at").nullable()
 }
-class PostgresAuthRepository(private val database: Database) : AuthRepository, LibrarianRepository, StudentRepository {
+class PostgresAuthRepository(private val database: Database) : AccountDeletionRepository, LibrarianRepository, StudentRepository {
     override fun <T> transaction(block: () -> T): T = try {
         transaction(database) { block() }
     } catch (e: Exception) {
@@ -39,18 +40,22 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
         }
         throw e
     }
-    private fun row(row: ResultRow) = User(row[Users.id].toJavaUuid(), row[Users.login], row[Users.passwordHash], row[Users.lastName], row[Users.firstName], row[Users.middleName], row[Users.grade]?.toInt(), row[Users.classLetter], Role.valueOf(row[Users.role]), AccountStatus.valueOf(row[Users.status]))
+    private fun row(row: ResultRow) = User(
+        row[Users.id].toJavaUuid(), checkNotNull(row[Users.login]), checkNotNull(row[Users.passwordHash]),
+        checkNotNull(row[Users.lastName]), checkNotNull(row[Users.firstName]), row[Users.middleName],
+        row[Users.grade]?.toInt(), row[Users.classLetter], Role.valueOf(row[Users.role]), AccountStatus.valueOf(row[Users.status]),
+    )
     override fun findUser(login: String, lock: Boolean): User? {
-        val query = Users.selectAll().where { Users.login eq login }
+        val query = Users.selectAll().where { (Users.login eq login) and Users.deletedAt.isNull() }
         if (lock) query.forUpdate()
         return query.singleOrNull()?.let(::row)
     }
 
     private fun studentRow(row: ResultRow, hasOverdue: Expression<Boolean>) = Student(
         id = row[Users.id].toJavaUuid(),
-        login = row[Users.login],
-        lastName = row[Users.lastName],
-        firstName = row[Users.firstName],
+        login = checkNotNull(row[Users.login]),
+        lastName = checkNotNull(row[Users.lastName]),
+        firstName = checkNotNull(row[Users.firstName]),
         middleName = row[Users.middleName],
         grade = checkNotNull(row[Users.grade]).toInt(),
         classLetter = checkNotNull(row[Users.classLetter]),
@@ -65,7 +70,7 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
     private fun students(hasOverdue: Expression<Boolean>) = Users.select(
         Users.id, Users.login, Users.lastName, Users.firstName, Users.middleName,
         Users.grade, Users.classLetter, Users.status, hasOverdue,
-    ).where { Users.role eq Role.STUDENT.name }
+    ).where { (Users.role eq Role.STUDENT.name) and Users.deletedAt.isNull() }
 
     override fun listStudents(query: StudentQuery, now: Instant): StudentPage =
         transaction(db = database, transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ, readOnly = true) {
@@ -166,6 +171,36 @@ class PostgresAuthRepository(private val database: Database) : AuthRepository, L
     }
     override fun revokeUserSessions(userId: UUID, now: Instant) { Sessions.update({ (Sessions.userId eq userId.toKotlinUuid()) and Sessions.revokedAt.isNull() }) { it[revokedAt] = now } }
     override fun createSession(session: Session) { Sessions.insert { it[id] = session.id.toKotlinUuid(); it[userId] = session.userId.toKotlinUuid(); it[hash] = session.tokenHash; it[createdAt] = session.createdAt; it[expiresAt] = session.expiresAt; it[revokedAt] = null } }
-    override fun findSessionUser(hash: String, now: Instant): User? = (Sessions.join(Users, JoinType.INNER, Sessions.userId, Users.id)).selectAll().where { (Sessions.hash eq hash) and Sessions.revokedAt.isNull() and (Sessions.expiresAt greater now) }.singleOrNull()?.let(::row)
+    override fun findSessionUser(hash: String, now: Instant): User? =
+        Sessions.join(Users, JoinType.INNER, Sessions.userId, Users.id).selectAll().where {
+            (Sessions.hash eq hash) and Sessions.revokedAt.isNull() and (Sessions.expiresAt greater now) and Users.deletedAt.isNull()
+        }.singleOrNull()?.let(::row)
+
+    override fun lockSession(hash: String) {
+        Sessions.select(Sessions.id).where { Sessions.hash eq hash }.forUpdate().singleOrNull()
+    }
+
+    override fun findReviewedBookIds(studentId: UUID): List<UUID> =
+        Reviews.select(Reviews.bookId).where { Reviews.studentId eq studentId.toKotlinUuid() }
+            .map { it[Reviews.bookId].toJavaUuid() }
+
+    override fun eraseStudentAccount(studentId: UUID, now: Instant) {
+        val id = studentId.toKotlinUuid()
+        Sessions.deleteWhere { Sessions.userId eq id }
+        Favorites.deleteWhere { Favorites.studentId eq id }
+        Reviews.deleteWhere { Reviews.studentId eq id }
+        val updated = Users.update({ (Users.id eq id) and (Users.role eq Role.STUDENT.name) and Users.deletedAt.isNull() }) {
+            it[login] = null
+            it[passwordHash] = null
+            it[lastName] = null
+            it[firstName] = null
+            it[middleName] = null
+            it[grade] = null
+            it[classLetter] = null
+            it[deletedAt] = now
+            it[updatedAt] = now
+        }
+        check(updated == 1)
+    }
     override fun revokeSession(hash: String, now: Instant): Boolean = Sessions.update({ (Sessions.hash eq hash) and Sessions.revokedAt.isNull() and (Sessions.expiresAt greater now) }) { it[revokedAt] = now } == 1
 }

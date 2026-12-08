@@ -113,8 +113,10 @@ class PostgresBookRepository(private val database: Database) : BookRepository {
     override fun lock(id: UUID): Boolean =
         Books.select(Books.id).where { Books.id eq id.toKotlinUuid() }.forUpdate().singleOrNull() != null
 
-    override fun expirePickupReservations(id: UUID, now: Instant) {
-        Reservations.update({ (Reservations.bookId eq id.toKotlinUuid()) and expiredPickup(now) }) {
+    override fun expirePickupReservations(id: UUID, now: Instant, studentId: UUID?) {
+        val due = (Reservations.bookId eq id.toKotlinUuid()) and expiredPickup(now)
+        val matches = if (studentId == null) due else due and (Reservations.studentId eq studentId.toKotlinUuid())
+        Reservations.update({ matches }) {
             it[status] = ReservationStatus.COMPLETED
             it[closeReason] = CloseReason.PICKUP_EXPIRED
             it.update(closedAt, pickupDeadlineAt)

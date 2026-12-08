@@ -70,6 +70,22 @@ class PostgresReservationRepository(
     private val favorites: FavoriteRepository,
     private val reviews: ReviewRepository,
 ) : ReservationRepository {
+    override fun findBooksWithActiveReservations(studentId: UUID): List<UUID> =
+        Reservations.select(Reservations.bookId).withDistinct().where {
+            (Reservations.studentId eq studentId.toKotlinUuid()) and (Reservations.status inList activeStatuses)
+        }.map { it[Reservations.bookId].toJavaUuid() }
+
+    override fun hasEffectiveActiveReservations(studentId: UUID, now: Instant): Boolean =
+        !Reservations.select(Reservations.id).where {
+            (Reservations.studentId eq studentId.toKotlinUuid()) and (effectiveStatus(now) inList activeStatuses)
+        }.empty()
+
+    override fun clearRejectionReasons(studentId: UUID) {
+        Reservations.update({ (Reservations.studentId eq studentId.toKotlinUuid()) and Reservations.rejectionReason.isNotNull() }) {
+            it[rejectionReason] = null
+        }
+    }
+
     override fun findBooksWithDueTransitions(now: Instant): List<UUID> =
         Reservations.select(Reservations.bookId).withDistinct()
             .where { expiredPickup(now) or expiredLoan(now) }
@@ -167,7 +183,7 @@ class PostgresReservationRepository(
             .select(Reservations.columns + listOf(
                 status,
                 Books.title, Books.coverKey, Books.archivedAt,
-                Users.lastName, Users.firstName, Users.middleName, Users.grade, Users.classLetter,
+                Users.lastName, Users.firstName, Users.middleName, Users.grade, Users.classLetter, Users.deletedAt,
             ))
         if (studentId != null) query.andWhere { Reservations.studentId eq studentId.toKotlinUuid() }
         return query
@@ -193,8 +209,8 @@ class PostgresReservationRepository(
                     reservation.bookId, row[Books.title], authors.getValue(bookId),
                     row[Books.coverKey], row[Books.archivedAt] != null,
                 ),
-                student = StudentBrief(
-                    reservation.studentId, row[Users.lastName], row[Users.firstName], row[Users.middleName],
+                student = if (row[Users.deletedAt] != null) DeletedStudentBrief(reservation.studentId) else StudentBrief(
+                    reservation.studentId, checkNotNull(row[Users.lastName]), checkNotNull(row[Users.firstName]), row[Users.middleName],
                     checkNotNull(row[Users.grade]).toInt(), checkNotNull(row[Users.classLetter]),
                 ),
                 isFavorite = reservation.bookId in favoriteIds,
@@ -220,7 +236,7 @@ class PostgresReservationRepository(
             dueAt = this[Reservations.dueAt]?.toInstant(),
             closedAt = if (expired) pickup else this[Reservations.closedAt]?.toInstant(),
             closeReason = if (expired) CloseReason.PICKUP_EXPIRED else this[Reservations.closeReason],
-            rejectionReason = this[Reservations.rejectionReason],
+            rejectionReason = this[Reservations.rejectionReason].takeIf { this[Users.deletedAt] == null },
         )
     }
 }
