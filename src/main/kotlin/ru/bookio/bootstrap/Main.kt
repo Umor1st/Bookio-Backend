@@ -39,6 +39,7 @@ fun Application.configureServer(
     install(ContentNegotiation) { json(Json { explicitNulls = true; encodeDefaults = true }) }
     installApiErrors()
     healthRoutes()
+    legalRoutes()
     authRoutes(auth, limiter, trustedProxyAddress, deleteAccount)
     if (students != null) studentRoutes(auth, students)
     if (books != null) bookRoutes(auth, books, covers, publicOrigin)
