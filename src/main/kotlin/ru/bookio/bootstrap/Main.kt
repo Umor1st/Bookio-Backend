@@ -54,8 +54,10 @@ fun main(args: Array<String>) {
         args.contentEquals(arrayOf("create-librarian")) -> exitProcess(runCreateLibrarian(env))
         args.contentEquals(arrayOf("update-librarian")) -> exitProcess(runUpdateLibrarian(env))
         args.contentEquals(arrayOf("update-student")) -> exitProcess(runUpdateStudent(env))
+        args.contentEquals(arrayOf("seed-demo")) -> exitProcess(runDemoSeed(env))
+        args.size == 2 && args[0] == "seed-catalog" -> exitProcess(runCatalogSeed(env, args[1]))
         else -> {
-            System.err.println("Использование: Bookio-Backend [create-librarian|update-librarian|update-student]")
+            System.err.println("Использование: Bookio-Backend [create-librarian|update-librarian|update-student|seed-demo|seed-catalog <папка PNG>]")
             exitProcess(2)
         }
     }

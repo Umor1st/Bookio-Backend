@@ -36,18 +36,27 @@ class BookCoverService(
     private val keyPattern = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.webp")
 
     suspend fun replace(id: UUID, image: ByteArray) {
+        write(id, image, onlyIfMissing = false)
+    }
+
+    internal suspend fun addIfMissing(id: UUID, image: ByteArray): Boolean =
+        write(id, image, onlyIfMissing = true)
+
+    private suspend fun write(id: UUID, image: ByteArray, onlyIfMissing: Boolean): Boolean {
         if (image.size > MAX_COVER_BYTES) throw CoverError(CoverErrorCode.PAYLOAD_TOO_LARGE)
         val webp = withContext(encoding) { encoder.encode(image) }
-        withContext(io) {
-            books.transaction(readOnly = true) { activeBook(id, clock.instant()) }
+        return withContext(io) {
+            val current = books.transaction(readOnly = true) { activeBook(id, clock.instant()) }
+            if (onlyIfMissing && current.coverKey != null) return@withContext false
             val key = storage.save(webp)
-            val previousKey = try {
+            val previous = try {
                 books.transaction {
                     if (!books.lock(id)) throw BookNotFound()
                     val now = clock.instant()
                     val book = activeBook(id, now)
+                    if (onlyIfMissing && book.coverKey != null) return@transaction null
                     books.update(book.copy(coverKey = key, updatedAt = now))
-                    book.coverKey
+                    book
                 }
             } catch (failure: Exception) {
                 try {
@@ -58,7 +67,12 @@ class BookCoverService(
                 }
                 throw failure
             }
-            previousKey?.takeIf(keyPattern::matches)?.let(storage::delete)
+            if (previous == null) {
+                storage.delete(key)
+                return@withContext false
+            }
+            previous.coverKey?.takeIf(keyPattern::matches)?.let(storage::delete)
+            true
         }
     }
 
