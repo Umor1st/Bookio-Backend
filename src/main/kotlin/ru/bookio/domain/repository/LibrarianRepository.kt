@@ -10,6 +10,6 @@ interface LibrarianRepository {
     fun librarianExists(): Boolean
     fun insertLibrarianIfAvailable(user: User, now: Instant): Boolean
     fun findLibrarianForUpdate(): User?
-    fun updateLibrarianCredentials(userId: UUID, login: String, passwordHash: String, now: Instant)
+    fun updateLibrarian(user: User, now: Instant)
     fun revokeUserSessions(userId: UUID, now: Instant)
 }
