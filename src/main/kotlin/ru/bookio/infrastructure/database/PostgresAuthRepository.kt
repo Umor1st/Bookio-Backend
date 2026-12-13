@@ -136,10 +136,13 @@ class PostgresAuthRepository(private val database: Database) : AccountDeletionRe
         .forUpdate()
         .singleOrNull()?.let(::row)
 
-    override fun updateLibrarianCredentials(userId: UUID, login: String, passwordHash: String, now: Instant) {
-        val updated = Users.update({ (Users.id eq userId.toKotlinUuid()) and (Users.role eq Role.LIBRARIAN.name) }) {
-            it[Users.login] = login
-            it[Users.passwordHash] = passwordHash
+    override fun updateLibrarian(user: User, now: Instant) {
+        val updated = Users.update({ (Users.id eq user.id.toKotlinUuid()) and (Users.role eq Role.LIBRARIAN.name) }) {
+            it[Users.login] = user.login
+            it[Users.passwordHash] = user.passwordHash
+            it[Users.lastName] = user.lastName
+            it[Users.firstName] = user.firstName
+            it[Users.middleName] = user.middleName
             it[updatedAt] = now
         }
         check(updated == 1)

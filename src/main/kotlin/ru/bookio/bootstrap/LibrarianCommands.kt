@@ -1,5 +1,7 @@
 package ru.bookio.bootstrap
 
+import ru.bookio.application.auth.AuthInputRules
+import ru.bookio.domain.model.User
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
 import ru.bookio.application.auth.UpdateLibrarian
@@ -45,43 +47,79 @@ internal fun runCreateLibrarian(env: Map<String, String>): Int = withDatabaseCon
 }
 
 internal fun runUpdateLibrarian(env: Map<String, String>): Int = withDatabaseConsole(
-    "update-librarian", env, "Некорректные данные для входа. $CREDENTIAL_RULES",
+    "update-librarian", env, "Некорректные данные профиля. $CREDENTIAL_RULES Фамилия, имя и отчество должны быть не длиннее 100 символов.",
 ) { console, config ->
-    val login = console.readLine("Новый логин (Enter — сохранить текущий): ") ?: return@withDatabaseConsole inputEnded()
-    val password = console.readPassword("Новый пароль (Enter — сохранить текущий): ")
-        ?: return@withDatabaseConsole inputEnded()
-    val result = try {
-        if (password.isNotEmpty()) {
-            val confirmation = console.readPassword("Повторите новый пароль: ") ?: return@withDatabaseConsole inputEnded()
-            val matches = try {
-                password.contentEquals(confirmation)
-            } finally {
-                confirmation.fill('\u0000')
-            }
-            if (!matches) return@withDatabaseConsole commandError("Пароли не совпадают.", 2)
-        }
-        DatabaseConnection.open(config).use { connection ->
-            val update = UpdateLibrarian(
-                PostgresAuthRepository(connection.database),
-                BCryptPasswordHasher(),
-                Clock.systemUTC(),
-            )
-            update.execute(login.ifEmpty { null }, password.takeIf { it.isNotEmpty() }?.concatToString())
-        }
-    } finally {
-        password.fill('\u0000')
-    }
+    DatabaseConnection.open(config).use { connection ->
+        val update = UpdateLibrarian(
+            PostgresAuthRepository(connection.database), BCryptPasswordHasher(), Clock.systemUTC(),
+        )
+        val librarian = update.find()
+            ?: return@withDatabaseConsole commandError("Сначала создайте библиотекаря командой create-librarian.", 3)
+        println("Библиотекарь ${librarian.id}")
+        val originalFields = librarian.librarianConsoleFields()
+        originalFields.forEach { (label, value) -> println("$label: $value") }
+        println("Нажмите Enter, чтобы сохранить текущее значение поля.")
 
-    when (result) {
-        UpdateLibrarianResult.UPDATED -> {
-            println("Данные для входа библиотекаря обновлены.")
-            0
+        val lastName = console.readLine("Новая фамилия: ") ?: return@withDatabaseConsole inputEnded()
+        val firstName = console.readLine("Новое имя: ") ?: return@withDatabaseConsole inputEnded()
+        val middleName = console.readLine("Новое отчество (одиночный дефис удаляет отчество): ")
+            ?: return@withDatabaseConsole inputEnded()
+        val login = console.readLine("Новый логин: ")?.trim() ?: return@withDatabaseConsole inputEnded()
+        val newLogin = login.ifEmpty { null }
+        val newLastName = lastName.ifEmpty { null }
+        val newFirstName = firstName.ifEmpty { null }
+        val newMiddleName = if (middleName == "-") "" else middleName.ifEmpty { null }
+        val updated = update.preview(librarian, newLogin, newLastName, newFirstName, newMiddleName)
+
+        val password = console.readPassword("Новый пароль: ") ?: return@withDatabaseConsole inputEnded()
+        try {
+            val newPassword = password.takeIf { it.isNotEmpty() }?.concatToString()
+            if (newPassword != null) {
+                AuthInputRules.password(newPassword)
+                val confirmation = console.readPassword("Повторите новый пароль: ") ?: return@withDatabaseConsole inputEnded()
+                val matches = try {
+                    password.contentEquals(confirmation)
+                } finally {
+                    confirmation.fill('\u0000')
+                }
+                if (!matches) return@withDatabaseConsole commandError("Пароли не совпадают.", 2)
+            }
+            if (updated != librarian || newPassword != null) {
+                println("Изменения:")
+                updated.librarianConsoleFields().forEach { (label, value) ->
+                    val oldValue = originalFields.getValue(label)
+                    if (oldValue != value) println("$label: $oldValue → $value")
+                }
+                if (newPassword != null) println("Пароль будет изменён, все текущие сеансы будут завершены.")
+                val confirmation = console.readLine("Сохранить изменения? [да/нет]: ") ?: return@withDatabaseConsole inputEnded()
+                if (!confirmation.trim().equals("да", ignoreCase = true)) {
+                    println("Изменения отменены.")
+                    return@withDatabaseConsole 0
+                }
+            }
+            when (update.execute(newLogin, newPassword, newLastName, newFirstName, newMiddleName, librarian)) {
+                UpdateLibrarianResult.UPDATED -> {
+                    println("Учётная запись библиотекаря обновлена.")
+                    0
+                }
+                UpdateLibrarianResult.NO_CHANGES -> {
+                    println("Данные библиотекаря остались прежними.")
+                    0
+                }
+                UpdateLibrarianResult.NOT_FOUND -> commandError("Сначала создайте библиотекаря командой create-librarian.", 3)
+                UpdateLibrarianResult.LOGIN_IN_USE -> commandError("Этот логин уже занят.", 3)
+                UpdateLibrarianResult.ACCOUNT_CHANGED ->
+                    commandError("Данные библиотекаря изменились после открытия записи. Запустите команду заново.", 3)
+            }
+        } finally {
+            password.fill('\u0000')
         }
-        UpdateLibrarianResult.NO_CHANGES -> {
-            println("Данные для входа остались прежними.")
-            0
-        }
-        UpdateLibrarianResult.NOT_FOUND -> commandError("Сначала создайте библиотекаря командой create-librarian.", 3)
-        UpdateLibrarianResult.LOGIN_IN_USE -> commandError("Этот логин уже занят.", 3)
     }
 }
+
+private fun User.librarianConsoleFields() = linkedMapOf(
+    "Логин" to login,
+    "Фамилия" to lastName,
+    "Имя" to firstName,
+    "Отчество" to (middleName ?: "—"),
+).mapValues { (_, value) -> value.map { if (it.isISOControl()) '�' else it }.joinToString("") }

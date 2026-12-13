@@ -3,6 +3,7 @@ package ru.bookio.application.auth
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.repository.LibrarianRepository
+import ru.bookio.domain.model.User
 import ru.bookio.domain.service.PasswordHasher
 import java.time.Clock
 
@@ -11,6 +12,7 @@ enum class UpdateLibrarianResult {
     NO_CHANGES,
     NOT_FOUND,
     LOGIN_IN_USE,
+    ACCOUNT_CHANGED,
 }
 
 class UpdateLibrarian(
@@ -18,8 +20,21 @@ class UpdateLibrarian(
     private val passwords: PasswordHasher,
     private val clock: Clock,
 ) {
-    fun execute(newLogin: String?, newPassword: String?): UpdateLibrarianResult {
-        val login = newLogin?.let(AuthInputRules::login)
+    fun find(): User? = repository.transaction { repository.findLibrarianForUpdate() }
+
+    fun preview(librarian: User, newLogin: String?, newLastName: String?, newFirstName: String?, newMiddleName: String?): User =
+        librarian.copy(
+            login = newLogin?.let(AuthInputRules::login) ?: librarian.login,
+            lastName = newLastName?.let(AuthInputRules::name) ?: librarian.lastName,
+            firstName = newFirstName?.let(AuthInputRules::name) ?: librarian.firstName,
+            middleName = if (newMiddleName == null) librarian.middleName else AuthInputRules.middleName(newMiddleName),
+        )
+
+    fun execute(
+        newLogin: String?, newPassword: String?,
+        newLastName: String? = null, newFirstName: String? = null, newMiddleName: String? = null,
+        original: User? = null,
+    ): UpdateLibrarianResult {
         val passwordHash = newPassword?.let {
             AuthInputRules.password(it)
             passwords.hash(it)
@@ -27,21 +42,15 @@ class UpdateLibrarian(
         return try {
             repository.transaction {
                 val librarian = repository.findLibrarianForUpdate() ?: return@transaction UpdateLibrarianResult.NOT_FOUND
-                val changedLogin = login?.takeUnless { it == librarian.login }
-                if (passwordHash == null && changedLogin == null) {
-                    return@transaction UpdateLibrarianResult.NO_CHANGES
-                }
-                if (changedLogin != null && repository.findUser(changedLogin, lock = false) != null) {
+                if (original != null && original != librarian) return@transaction UpdateLibrarianResult.ACCOUNT_CHANGED
+                val updated = preview(librarian, newLogin, newLastName, newFirstName, newMiddleName)
+                if (passwordHash == null && updated == librarian) return@transaction UpdateLibrarianResult.NO_CHANGES
+                if (updated.login != librarian.login && repository.findUser(updated.login, lock = false) != null) {
                     return@transaction UpdateLibrarianResult.LOGIN_IN_USE
                 }
 
                 val now = clock.instant()
-                repository.updateLibrarianCredentials(
-                    librarian.id,
-                    changedLogin ?: librarian.login,
-                    passwordHash ?: librarian.passwordHash,
-                    now,
-                )
+                repository.updateLibrarian(updated.copy(passwordHash = passwordHash ?: librarian.passwordHash), now)
                 if (passwordHash != null) repository.revokeUserSessions(librarian.id, now)
                 UpdateLibrarianResult.UPDATED
             }
