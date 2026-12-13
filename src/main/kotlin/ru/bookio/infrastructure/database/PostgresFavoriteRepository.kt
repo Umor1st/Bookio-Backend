@@ -1,15 +1,17 @@
 package ru.bookio.infrastructure.database
 
-import java.time.Instant
-import java.util.UUID
-import kotlin.uuid.toJavaUuid
-import kotlin.uuid.toKotlinUuid
 import org.jetbrains.exposed.v1.core.*
-import org.jetbrains.exposed.v1.jdbc.*
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
 import ru.bookio.domain.model.Book
 import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.CatalogPageRequest
 import ru.bookio.domain.repository.FavoriteRepository
+import java.time.Instant
+import java.util.*
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
 
 internal object Favorites : Table("favorites") {
     val studentId = uuid("student_id")

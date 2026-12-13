@@ -6,7 +6,6 @@ import ru.bookio.domain.model.BookFields
 
 internal fun invalidBookData(): Nothing = throw AuthError(AuthErrorCode.INVALID_DATA)
 
-// Обёртка различает явную очистку поля и отсутствие поля в PATCH.
 data class TextChange(val value: String?)
 
 data class BookPatch(
@@ -31,7 +30,7 @@ data class BookPatch(
             publicationYear = publicationYear?.let(::validYear),
             totalCopies = totalCopies?.let(::validTotalCopies),
             series = series?.let { TextChange(optionalText(it.value, 200)) },
-            description = description?.let { TextChange(optionalText(it.value, 5000)) },
+            description = description?.let { TextChange(optionalText(it.value, 5_000)) },
             isbn = isbn?.let { TextChange(normalizeIsbn(it.value)) },
         )
     }
@@ -58,7 +57,7 @@ internal fun BookFields.normalized() = copy(
     publicationYear = validYear(publicationYear),
     totalCopies = validTotalCopies(totalCopies),
     series = optionalText(series, 200),
-    description = optionalText(description, 5000),
+    description = optionalText(description, 5_000),
     isbn = normalizeIsbn(isbn),
 )
 

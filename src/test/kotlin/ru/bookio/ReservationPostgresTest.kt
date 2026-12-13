@@ -1,21 +1,10 @@
 package ru.bookio
 
-import io.ktor.client.HttpClient
+import io.ktor.client.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.server.testing.ApplicationTestBuilder
-import io.ktor.server.testing.TestApplication
-import io.ktor.server.testing.testApplication
-import java.sql.DriverManager
-import java.sql.SQLException
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.util.UUID
-import kotlin.test.*
+import io.ktor.server.testing.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import ru.bookio.application.auth.AuthService
@@ -35,6 +24,12 @@ import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.scheduler.startReservationTransitions
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
+import java.sql.DriverManager
+import java.sql.SQLException
+import java.time.*
+import java.util.*
+import kotlin.test.*
+import kotlin.time.Duration.Companion.milliseconds
 
 class ReservationPostgresTest : PostgresIntegrationTest() {
     private val clock = object : Clock() {
@@ -361,10 +356,10 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
         val reservation = client.reserve(alice, book).json(HttpStatusCode.Created).text("id")
         client.decision(reservation, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
         client.decision(reservation, "issue", librarian).json(HttpStatusCode.OK)
-        for ((rating, text) in listOf(0 to "Review", 6 to "Review", 5 to "  ", 5 to "x".repeat(1001))) {
+        for ((rating, text) in listOf(0 to "Review", 6 to "Review", 5 to "  ", 5 to "x".repeat(1_001))) {
             client.saveReview(myReviewPath, alice, rating, text).assertError(HttpStatusCode.BadRequest, "INVALID_DATA")
         }
-        val text = "📚".repeat(1000)
+        val text = "📚".repeat(1_000)
         val saved = coroutineScope {
             List(2) { async { client.saveReview(myReviewPath, alice, 1, " $text ").json(HttpStatusCode.OK) } }.awaitAll()
         }
@@ -750,7 +745,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
         assertEquals(14, approved.int("requestedDurationDays"))
         assertEquals(28, approved.int("approvedDurationDays"))
         assertEquals(approvedAt.toString(), approved.text("approvedAt"))
-        assertEquals(approvedAt.plusSeconds(72 * 3600).toString(), approved.text("pickupDeadlineAt"))
+        assertEquals(approvedAt.plusSeconds(72 * 3_600).toString(), approved.text("pickupDeadlineAt"))
         assertTrue("student" in approved)
         assertStock(client.read("$books/$book", alice).json(HttpStatusCode.OK), reserved = 1, available = 0)
         client.decision(id, "approve", librarian, approval).assertError(HttpStatusCode.Conflict, "INVALID_RESERVATION_STATE")
@@ -822,7 +817,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
         val (stockBook, stockId) = fixtures[2]
         val (archiveBook, archiveId) = fixtures[3]
         val (_, earlyCancelId) = fixtures[4]
-        val deadline = clock.instant().plusSeconds(72 * 3600)
+        val deadline = clock.instant().plusSeconds(72 * 3_600)
         clock.now = deadline.minusNanos(1)
         assertEquals("APPROVED", client.read("$reservations/$cancelId", alice).json(HttpStatusCode.OK).text("status"))
         assertTrue(cancelId in client.read("$reservations?status=APPROVED", librarian).json(HttpStatusCode.OK).ids())
@@ -935,7 +930,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
             client.decision(id, "approve", librarian, """{"approvedDurationDays":14}""").json(HttpStatusCode.OK)
             book to id
         }
-        val issuedAt = clock.instant().plusSeconds(3600)
+        val issuedAt = clock.instant().plusSeconds(3_600)
         val dueAt = issuedAt.plus(Duration.ofDays(14))
         clock.now = issuedAt
         for ((_, id) in loans) {
@@ -986,7 +981,6 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
         assertEquals("ISSUED", client.decision(approvedId, "issue", librarian).json(HttpStatusCode.OK).text("status"))
 
         val (lastBook, lastId) = loans.last()
-        // Фоновая задача выключена. Одну просрочку записываем вручную, чтобы проверить и сохранённый, и вычисленный OVERDUE.
         connection(config).use { sql ->
             sql.prepareStatement("UPDATE reservations SET status = 'OVERDUE' WHERE id = ?").use { statement ->
                 statement.setObject(1, UUID.fromString(lastId))
@@ -1050,7 +1044,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
             }
             server.start()
             try {
-                withTimeout(5_000) { firstPass.await() }
+                withTimeout(5_000.milliseconds) { firstPass.await() }
             } finally {
                 server.stop()
             }
@@ -1142,7 +1136,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
 
     private suspend fun awaitBlockedWriters(config: DatabaseConfig, count: Int) {
         connection(config).use { observer ->
-            withTimeout(10_000) {
+            withTimeout(10_000.milliseconds) {
                 do {
                     val waiting = observer.createStatement().use { statement ->
                         statement.executeQuery("""
@@ -1155,7 +1149,7 @@ class ReservationPostgresTest : PostgresIntegrationTest() {
                         }
                     }
                     if (waiting >= count) break
-                    delay(20)
+                    delay(20.milliseconds)
                 } while (true)
             }
         }

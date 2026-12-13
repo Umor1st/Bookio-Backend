@@ -1,12 +1,12 @@
 package ru.bookio.application.auth
 
-import java.time.Clock
-import java.util.UUID
 import ru.bookio.domain.model.AccountStatus
 import ru.bookio.domain.model.Role
 import ru.bookio.domain.model.User
 import ru.bookio.domain.repository.LibrarianRepository
 import ru.bookio.domain.service.PasswordHasher
+import java.time.Clock
+import java.util.*
 
 enum class CreateLibrarianResult {
     CREATED,

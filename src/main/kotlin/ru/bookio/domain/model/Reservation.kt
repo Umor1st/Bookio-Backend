@@ -1,7 +1,7 @@
 package ru.bookio.domain.model
 
 import java.time.Instant
-import java.util.UUID
+import java.util.*
 
 enum class ReservationStatus(val active: Boolean) {
     PROCESSING(true), APPROVED(true), ISSUED(true), OVERDUE(true), REJECTED(false), COMPLETED(false),

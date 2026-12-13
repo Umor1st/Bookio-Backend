@@ -55,6 +55,7 @@ val windowsClasspathEntries = tasks.startScripts.map { scripts ->
     }
 }
 val windowsClasspathJar = tasks.register<Jar>("windowsClasspathJar") {
+    description = "Создаёт JAR с путями к зависимостям для скриптов запуска Windows."
     archiveFileName.set(windowsClasspathJarName)
     val classpathEntries = windowsClasspathEntries
     inputs.property("classpathEntries", classpathEntries)
@@ -64,7 +65,6 @@ val windowsClasspathJar = tasks.register<Jar>("windowsClasspathJar") {
 }
 
 tasks.startScripts {
-    // Один JAR с манифестом сохраняет порядок зависимостей и укладывается в лимит cmd.exe.
     val classpathJarName = windowsClasspathJarName
     inputs.property("windowsClasspathJarName", classpathJarName)
     val defaultWindowsGenerator = windowsStartScriptGenerator

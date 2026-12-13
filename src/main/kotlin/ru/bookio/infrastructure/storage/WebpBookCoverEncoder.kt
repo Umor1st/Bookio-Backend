@@ -1,5 +1,6 @@
 package ru.bookio.infrastructure.storage
 
+import ru.bookio.application.books.*
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
@@ -12,11 +13,6 @@ import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
 import javax.imageio.stream.MemoryCacheImageOutputStream
 import kotlin.math.roundToInt
-import ru.bookio.application.books.BookCoverEncoder
-import ru.bookio.application.books.CoverError
-import ru.bookio.application.books.CoverErrorCode
-import ru.bookio.application.books.MAX_COVER_PIXELS
-import ru.bookio.application.books.MAX_COVER_SIDE
 
 internal class WebpBookCoverEncoder : BookCoverEncoder {
     override fun encode(image: ByteArray): ByteArray {
@@ -65,7 +61,6 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
         try {
             MemoryCacheImageInputStream(ByteArrayInputStream(image)).use {
                 reader.setInput(it, false, true)
-                // При обрыве потока JPEG декодер может вернуть неполное изображение, выдав только предупреждение.
                 reader.addIIOReadWarningListener { _, _ -> invalidImage() }
                 val width = reader.getWidth(0)
                 val height = reader.getHeight(0)
@@ -75,7 +70,6 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
         } catch (failure: IOException) {
             invalidImage(failure)
         } catch (failure: RuntimeException) {
-            // Плагины ImageIO могут сообщить о повреждённых данных через RuntimeException.
             if (failure is CoverError) throw failure
             invalidImage(failure)
         } finally {
@@ -84,7 +78,6 @@ internal class WebpBookCoverEncoder : BookCoverEncoder {
     }
 
     private fun verifyPngChunks(image: ByteArray) {
-        // ImageIO может принять PNG с неверной контрольной суммой или без завершающего блока IEND.
         val buffer = ByteBuffer.wrap(image)
         val crc = CRC32()
         var offset = PNG_SIGNATURE.size

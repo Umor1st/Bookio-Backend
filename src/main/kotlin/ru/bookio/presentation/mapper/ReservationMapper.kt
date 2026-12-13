@@ -4,12 +4,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
-import ru.bookio.domain.model.BookBrief
-import ru.bookio.domain.model.DeletedStudentBrief
-import ru.bookio.domain.model.ReservationStudent
-import ru.bookio.domain.model.ReservationView
-import ru.bookio.domain.model.StudentBrief
-import ru.bookio.presentation.dto.*
+import ru.bookio.domain.model.*
+import ru.bookio.presentation.dto.BookBriefDto
+import ru.bookio.presentation.dto.LibrarianReservationDto
+import ru.bookio.presentation.dto.StudentBriefDto
+import ru.bookio.presentation.dto.StudentReservationDto
 
 internal fun ReservationView.toStudentDto(publicOrigin: String) = reservation.run {
     StudentReservationDto(

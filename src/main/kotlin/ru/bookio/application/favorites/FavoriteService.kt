@@ -1,7 +1,5 @@
 package ru.bookio.application.favorites
 
-import java.time.Clock
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.requireValidPage
@@ -11,6 +9,8 @@ import ru.bookio.domain.model.CatalogPageRequest
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.StudentRepository
+import java.time.Clock
+import java.util.*
 
 class FavoriteService(
     private val books: BookRepository,

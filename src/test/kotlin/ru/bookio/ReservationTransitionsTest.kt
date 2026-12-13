@@ -1,15 +1,11 @@
 package ru.bookio
 
-import io.ktor.server.testing.TestApplication
+import io.ktor.server.testing.*
+import kotlinx.coroutines.*
+import ru.bookio.infrastructure.scheduler.startReservationTransitions
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import ru.bookio.infrastructure.scheduler.startReservationTransitions
 
 class ReservationTransitionsTest {
     @Test
@@ -34,7 +30,7 @@ class ReservationTransitionsTest {
 
         server.start()
         try {
-            withTimeout(5000.milliseconds) { recovered.await() }
+            withTimeout(5_000.milliseconds) { recovered.await() }
         } finally {
             server.stop()
         }

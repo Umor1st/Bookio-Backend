@@ -1,6 +1,5 @@
 package ru.bookio.bootstrap
 
-import java.time.Clock
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
 import ru.bookio.application.auth.UpdateLibrarian
@@ -8,6 +7,7 @@ import ru.bookio.application.auth.UpdateLibrarianResult
 import ru.bookio.infrastructure.database.DatabaseConnection
 import ru.bookio.infrastructure.database.PostgresAuthRepository
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import java.time.Clock
 
 internal fun runCreateLibrarian(env: Map<String, String>): Int = withDatabaseConsole(
     "create-librarian", env,

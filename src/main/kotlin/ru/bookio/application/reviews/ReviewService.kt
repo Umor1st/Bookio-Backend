@@ -1,7 +1,5 @@
 package ru.bookio.application.reviews
 
-import java.time.Clock
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.application.books.requireValidPage
@@ -17,6 +15,8 @@ import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.repository.ReviewRepository
 import ru.bookio.domain.repository.StudentRepository
+import java.time.Clock
+import java.util.*
 
 data class ReviewResult(val myReview: Review?, val rating: BookRating)
 
@@ -39,7 +39,7 @@ class ReviewService(
 
     suspend fun save(studentId: UUID, bookId: UUID, rating: Int, input: String): ReviewResult = withContext(dispatcher) {
         val text = input.trim()
-        if (rating !in 1..5 || text.codePointCount(0, text.length) !in 1..1000 || '\u0000' in text) {
+        if (rating !in 1..5 || text.codePointCount(0, text.length) !in 1..1_000 || '\u0000' in text) {
             throw AuthError(AuthErrorCode.INVALID_DATA)
         }
         books.transaction {

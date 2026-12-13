@@ -1,16 +1,14 @@
 package ru.bookio
 
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
-import io.ktor.server.testing.testApplication
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.server.testing.*
+import ru.bookio.presentation.routes.healthRoutes
+import ru.bookio.presentation.routes.legalRoutes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import ru.bookio.presentation.routes.healthRoutes
-import ru.bookio.presentation.routes.legalRoutes
 
 class ServerTest {
     @Test

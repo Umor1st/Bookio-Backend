@@ -1,8 +1,9 @@
 package ru.bookio.domain.repository
 
+import ru.bookio.domain.model.Session
+import ru.bookio.domain.model.User
 import java.time.Instant
-import java.util.UUID
-import ru.bookio.domain.model.*
+import java.util.*
 
 interface AuthRepository {
     fun <T> transaction(block: () -> T): T

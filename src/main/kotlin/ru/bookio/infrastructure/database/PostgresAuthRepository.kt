@@ -1,21 +1,22 @@
 package ru.bookio.infrastructure.database
 
-import java.sql.Connection
-import java.time.Instant
-import java.util.UUID
-import kotlin.uuid.toJavaUuid
-import kotlin.uuid.toKotlinUuid
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
+import org.jetbrains.exposed.v1.javatime.timestamp
 import org.jetbrains.exposed.v1.jdbc.*
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import org.jetbrains.exposed.v1.javatime.timestamp
 import org.postgresql.util.PSQLException
-import ru.bookio.domain.error.*
+import ru.bookio.domain.error.AuthError
+import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.AccountDeletionRepository
 import ru.bookio.domain.repository.LibrarianRepository
 import ru.bookio.domain.repository.StudentRepository
+import java.sql.Connection
+import java.time.Instant
+import java.util.*
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
 
 internal object Users : Table("users") {
     val id = uuid("id"); val login = varchar("login", 32).nullable(); val passwordHash = varchar("password_hash", 60).nullable()

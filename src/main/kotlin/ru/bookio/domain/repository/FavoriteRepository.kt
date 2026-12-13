@@ -1,10 +1,10 @@
 package ru.bookio.domain.repository
 
-import java.time.Instant
-import java.util.UUID
 import ru.bookio.domain.model.Book
 import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.CatalogPageRequest
+import java.time.Instant
+import java.util.*
 
 interface FavoriteRepository {
     fun list(studentId: UUID, page: CatalogPageRequest, now: Instant): CatalogPage<Book>

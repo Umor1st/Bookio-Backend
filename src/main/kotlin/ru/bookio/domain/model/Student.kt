@@ -1,6 +1,6 @@
 package ru.bookio.domain.model
 
-import java.util.UUID
+import java.util.*
 
 data class Student(
     val id: UUID,

@@ -1,10 +1,8 @@
 package ru.bookio.presentation.routes
 
-import io.ktor.server.application.Application
-import io.ktor.server.response.respondResource
-import io.ktor.server.routing.get
-import io.ktor.server.routing.route
-import io.ktor.server.routing.routing
+import io.ktor.server.application.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
 
 internal fun Application.legalRoutes() {
     routing {

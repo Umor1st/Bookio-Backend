@@ -1,13 +1,12 @@
 package ru.bookio.infrastructure.scheduler
 
-import io.ktor.server.application.Application
-import io.ktor.server.application.log
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.minutes
+import io.ktor.server.application.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 
 internal fun Application.startReservationTransitions(
     interval: Duration = 1.minutes,

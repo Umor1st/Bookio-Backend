@@ -1,7 +1,5 @@
 package ru.bookio.application.students
 
-import java.time.Clock
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.application.auth.AuthInputRules
@@ -12,6 +10,8 @@ import ru.bookio.domain.model.Student
 import ru.bookio.domain.model.StudentPage
 import ru.bookio.domain.model.StudentQuery
 import ru.bookio.domain.repository.StudentRepository
+import java.time.Clock
+import java.util.*
 
 enum class StudentApprovalDecision(val status: AccountStatus) {
     APPROVE(AccountStatus.ACTIVE),

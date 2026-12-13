@@ -1,17 +1,17 @@
 package ru.bookio
 
 import io.ktor.client.request.*
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.server.testing.testApplication
-import java.time.Clock
-import java.time.Instant
-import java.util.UUID
-import java.util.concurrent.CyclicBarrier
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.*
-import kotlinx.serialization.json.*
-import kotlin.test.*
+import io.ktor.server.testing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import ru.bookio.application.auth.*
 import ru.bookio.bootstrap.configureServer
 import ru.bookio.domain.error.AuthError
@@ -19,9 +19,16 @@ import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.Registration
 import ru.bookio.domain.model.User
 import ru.bookio.domain.repository.LibrarianRepository
-import ru.bookio.infrastructure.database.*
+import ru.bookio.infrastructure.database.DatabaseConnection
+import ru.bookio.infrastructure.database.PostgresAuthRepository
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
+import java.time.Clock
+import java.time.Instant
+import java.util.*
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
+import kotlin.test.*
 
 class LibrarianProvisioningTest : PostgresIntegrationTest() {
     @Test
@@ -119,7 +126,7 @@ class LibrarianProvisioningTest : PostgresIntegrationTest() {
             val attempts = listOf("Library", "LIBRARY", "Second", "SECOND")
             val outcomes = attempts.mapIndexed { index, login ->
                 async(Dispatchers.IO) {
-                    concurrent.execute(login, " Librarian ${index} ", " Name ", " ", "password${index}")
+                    concurrent.execute(login, " Librarian $index ", " Name ", " ", "password${index}")
                 }
             }.awaitAll()
             val winner = outcomes.indexOf(CreateLibrarianResult.CREATED)
@@ -136,7 +143,7 @@ class LibrarianProvisioningTest : PostgresIntegrationTest() {
             }
 
             val before = assertNotNull(repo.transaction { repo.findUser(login) })
-            assertEquals("Librarian ${winner}", before.lastName)
+            assertEquals("Librarian $winner", before.lastName)
             assertEquals("Name", before.firstName)
             assertTrue(passwords.verify(winningPassword, before.passwordHash))
             assertEquals(CreateLibrarianResult.ALREADY_CREATED, create.execute(login, "Changed", "Name", "Patronymic", "changedpass"))

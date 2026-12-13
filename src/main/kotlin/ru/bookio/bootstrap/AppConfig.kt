@@ -1,8 +1,8 @@
 package ru.bookio.bootstrap
 
+import ru.bookio.infrastructure.database.DatabaseConfig
 import java.net.URI
 import java.nio.file.Path
-import ru.bookio.infrastructure.database.DatabaseConfig
 
 internal enum class EnvironmentError { REQUIRED, INVALID_PORT }
 
@@ -45,7 +45,7 @@ data class AppConfig(
         private fun Map<String, String>.port(
             name: String,
             errorMessage: (String, EnvironmentError) -> String = ::environmentErrorMessage,
-        ): Int = required(name, errorMessage).toIntOrNull()?.takeIf { it in 1..65535 }
+        ): Int = required(name, errorMessage).toIntOrNull()?.takeIf { it in 1..65_535 }
             ?: error(errorMessage(name, EnvironmentError.INVALID_PORT))
 
         private fun environmentErrorMessage(name: String, reason: EnvironmentError): String = when (reason) {
@@ -57,7 +57,7 @@ data class AppConfig(
             val origin = runCatching { URI(value) }.getOrNull()
             require(origin != null && origin.scheme in setOf("http", "https") && origin.host != null &&
                 origin.rawUserInfo == null && origin.rawQuery == null && origin.rawFragment == null &&
-                origin.rawPath in setOf("", "/") && (origin.port == -1 || origin.port in 1..65535)
+                origin.rawPath in setOf("", "/") && (origin.port == -1 || origin.port in 1..65_535)
             ) { "PUBLIC_ORIGIN must be an HTTP(S) origin" }
             return value.removeSuffix("/")
         }

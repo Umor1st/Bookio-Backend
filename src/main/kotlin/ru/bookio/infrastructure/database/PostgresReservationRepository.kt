@@ -1,12 +1,5 @@
 package ru.bookio.infrastructure.database
 
-import java.time.Instant
-import java.time.ZoneOffset
-import java.time.temporal.ChronoUnit
-import java.util.UUID
-import kotlin.uuid.Uuid
-import kotlin.uuid.toJavaUuid
-import kotlin.uuid.toKotlinUuid
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.javatime.timestampWithTimeZone
 import org.jetbrains.exposed.v1.jdbc.*
@@ -17,6 +10,13 @@ import ru.bookio.domain.repository.ActiveReservationWriteConflict
 import ru.bookio.domain.repository.FavoriteRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.repository.ReviewRepository
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
+import java.util.*
+import kotlin.uuid.Uuid
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
 
 private val reservedStatuses = listOf(PROCESSING, APPROVED)
 private val activeStatuses = ReservationStatus.entries.filter { it.active }

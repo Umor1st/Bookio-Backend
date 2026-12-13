@@ -1,6 +1,5 @@
 package ru.bookio.application.students
 
-import java.time.Clock
 import ru.bookio.application.auth.AuthInputRules
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
@@ -11,6 +10,7 @@ import ru.bookio.domain.repository.AuthRepository
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.service.PasswordHasher
+import java.time.Clock
 
 internal enum class UpdateStudentAccountResult {
     UPDATED,
@@ -61,7 +61,6 @@ internal class UpdateStudentAccount(
                     return@transaction UpdateStudentAccountResult.LOGIN_IN_USE
                 }
                 if (original.status == AccountStatus.ACTIVE && updated.status != AccountStatus.ACTIVE) {
-                    // Держим блокировку ученика против новых заявок и ждём завершения операций выдачи.
                     reservations.findBooksWithActiveReservations(original.id).toSortedSet()
                         .forEach { check(books.lock(it)) }
                     if (reservations.hasEffectiveActiveReservations(original.id, clock.instant())) {

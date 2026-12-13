@@ -2,13 +2,15 @@ package ru.bookio.application.auth
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.time.Clock
-import java.time.Duration
-import java.util.UUID
-import ru.bookio.domain.error.*
+import ru.bookio.domain.error.AuthError
+import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.*
 import ru.bookio.domain.repository.AuthRepository
-import ru.bookio.domain.service.*
+import ru.bookio.domain.service.PasswordHasher
+import ru.bookio.domain.service.Tokens
+import java.time.Clock
+import java.time.Duration
+import java.util.*
 
 class AuthService(private val repository: AuthRepository, private val passwords: PasswordHasher, private val tokens: Tokens, private val clock: Clock) {
     private val dbDispatcher = Dispatchers.IO.limitedParallelism(5)

@@ -1,6 +1,5 @@
 package ru.bookio.application.auth
 
-import java.time.Clock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.domain.error.AuthError
@@ -11,6 +10,7 @@ import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.service.PasswordHasher
 import ru.bookio.domain.service.Tokens
+import java.time.Clock
 
 class DeleteOwnAccount(
     private val accounts: AccountDeletionRepository,
@@ -40,7 +40,6 @@ class DeleteOwnAccount(
                 val student = accounts.findUser(candidate.login, lock = true)
                     ?.takeIf { it.id == candidate.id } ?: throw AuthError(INVALID_SESSION)
                 val reservationBooks = reservations.findBooksWithActiveReservations(student.id)
-                // Other operations lock one book at a time. Concurrent deletions lock shared books in the same order.
                 val bookIds = (reservationBooks + accounts.findReviewedBookIds(student.id)).toSortedSet()
                 bookIds.forEach { check(books.lock(it)) }
                 accounts.lockSession(hash)
@@ -48,7 +47,6 @@ class DeleteOwnAccount(
                 val current = accounts.findSessionUser(hash, now)
                     ?.takeIf { it.id == student.id } ?: throw AuthError(INVALID_SESSION)
                 if (current.role != Role.STUDENT) throw AuthError(FORBIDDEN)
-                // BCrypt ran before acquiring locks. Its result applies only to the same current hash.
                 if (current.passwordHash != candidate.passwordHash) throw AuthError(INVALID_CREDENTIALS)
                 if (reservations.hasEffectiveActiveReservations(student.id, now)) {
                     throw AuthError(ACCOUNT_HAS_ACTIVE_RESERVATIONS)
