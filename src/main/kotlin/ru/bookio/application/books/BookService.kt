@@ -1,18 +1,14 @@
 package ru.bookio.application.books
 
-import java.time.Clock
-import java.time.Instant
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import ru.bookio.domain.error.*
 import ru.bookio.domain.model.*
-import ru.bookio.domain.repository.BookRepository
-import ru.bookio.domain.repository.FavoriteRepository
-import ru.bookio.domain.repository.IsbnWriteConflict
-import ru.bookio.domain.repository.ReservationRepository
-import ru.bookio.domain.repository.ReviewRepository
+import ru.bookio.domain.repository.*
+import java.time.Clock
+import java.time.Instant
+import java.util.*
 
 data class BookDetail(
     val book: Book,
@@ -122,7 +118,6 @@ class BookService(
             try {
                 saved = block()
             } catch (conflict: IsbnWriteConflict) {
-                // Транзакция уже откатилась. Повторяем запись, только если другая операция успела освободить ISBN.
                 val owner = repository.transaction(readOnly = true) { repository.findIsbnOwner(conflict.isbn) }
                 if (owner != null) throw IsbnAlreadyExists(owner.bookId, owner.archived)
                 ensureActive()

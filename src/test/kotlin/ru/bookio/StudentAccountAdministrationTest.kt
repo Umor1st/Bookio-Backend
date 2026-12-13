@@ -1,12 +1,6 @@
 package ru.bookio
 
-import java.time.Clock
 import kotlinx.coroutines.runBlocking
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.books.BookService
@@ -23,6 +17,8 @@ import ru.bookio.domain.model.Registration
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
+import java.time.Clock
+import kotlin.test.*
 
 class StudentAccountAdministrationTest : PostgresIntegrationTest() {
     @Test

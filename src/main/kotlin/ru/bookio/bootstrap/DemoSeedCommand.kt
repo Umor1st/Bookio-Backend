@@ -1,20 +1,16 @@
 package ru.bookio.bootstrap
 
-import java.sql.Connection
-import java.sql.SQLException
-import java.time.Clock
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import ru.bookio.application.books.BookService
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.IsbnAlreadyExists
 import ru.bookio.domain.model.BookFields
-import ru.bookio.infrastructure.database.DatabaseConnection
-import ru.bookio.infrastructure.database.PostgresBookRepository
-import ru.bookio.infrastructure.database.PostgresFavoriteRepository
-import ru.bookio.infrastructure.database.PostgresReservationRepository
-import ru.bookio.infrastructure.database.PostgresReviewRepository
+import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import java.sql.Connection
+import java.sql.SQLException
+import java.time.Clock
 
 internal fun runDemoSeed(env: Map<String, String>): Int {
     val password = env["BOOKIO_DEMO_PASSWORD"]
@@ -34,7 +30,6 @@ internal fun runDemoSeed(env: Map<String, String>): Int {
                 val jdbc = connection.connection as Connection
                 jdbc.createStatement().use { statement ->
                     statement.execute("SELECT pg_advisory_xact_lock(183124927, 1)")
-                    // Идентификатор книги остаётся прежним при редактировании и архивировании.
                     val alreadyInstalled = statement.executeQuery(
                         "SELECT EXISTS (SELECT FROM books WHERE id = '7cb10000-7c85-4b33-8c51-000000000101')",
                     ).use { it.next(); it.getBoolean(1) }
@@ -83,7 +78,6 @@ internal suspend fun installAstBooks(repository: PostgresBookRepository, catalog
             books.create(book)
             created++
         } catch (_: IsbnAlreadyExists) {
-            // Другая запись могла занять этот ISBN после проверки.
         }
     }
     println("Книжный каталог: добавлено $created, пропущено по ISBN ${catalog.size - created}.")

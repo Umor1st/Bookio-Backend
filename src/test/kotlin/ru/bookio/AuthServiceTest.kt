@@ -4,21 +4,27 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.server.testing.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import ru.bookio.application.auth.AuthService
 import ru.bookio.bootstrap.configureServer
+import ru.bookio.domain.error.AuthError
+import ru.bookio.domain.error.AuthErrorCode
+import ru.bookio.domain.model.*
+import ru.bookio.domain.repository.AuthRepository
+import ru.bookio.domain.service.PasswordHasher
+import ru.bookio.domain.service.Tokens
+import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import ru.bookio.infrastructure.security.SecureTokens
 import ru.bookio.presentation.dto.ErrorBody
 import ru.bookio.presentation.dto.ErrorResponse
 import ru.bookio.presentation.routes.AuthRateLimiter
-import kotlinx.serialization.json.*
-import ru.bookio.infrastructure.security.*
-import kotlinx.coroutines.runBlocking
 import java.time.*
-import java.util.UUID
+import java.util.*
 import kotlin.test.*
-import ru.bookio.application.auth.AuthService
-import ru.bookio.domain.error.*
-import ru.bookio.domain.model.*
-import ru.bookio.domain.repository.AuthRepository
-import ru.bookio.domain.service.*
 
 private class MemoryRepository : AuthRepository {
     val users = mutableMapOf<String, User>()
@@ -108,7 +114,7 @@ class AuthServiceTest {
     @Test fun securityImplementations() {
         val passwords = BCryptPasswordHasher(); val hash = passwords.hash("password")
         assertEquals(60, hash.length); assertTrue(hash.startsWith("$2a$12$")); assertTrue(passwords.verify("password", hash)); assertFalse(passwords.verify("Password", hash))
-        assertTrue(passwords.verify("password", "\$2a\$10\$dXJ3SW6G7P50lGmMkkmwe.20cQQubK3.HZWzG3YB1tlRy.fqvM/BG"))
+        assertTrue(passwords.verify("password", $$"$2a$10$dXJ3SW6G7P50lGmMkkmwe.20cQQubK3.HZWzG3YB1tlRy.fqvM/BG"))
         val tokens = SecureTokens(); val token = tokens.generate(); assertEquals(43, token.length); assertEquals(64, tokens.hash(token).length)
     }
 

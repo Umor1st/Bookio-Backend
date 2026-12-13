@@ -1,10 +1,11 @@
 package ru.bookio.infrastructure.security
 
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
+import ru.bookio.domain.service.PasswordHasher
+import ru.bookio.domain.service.Tokens
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder
-import ru.bookio.domain.service.*
+import java.util.*
 
 class BCryptPasswordHasher : PasswordHasher {
     private val encoder = BCryptPasswordEncoder(12)

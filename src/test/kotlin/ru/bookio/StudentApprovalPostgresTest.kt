@@ -1,24 +1,12 @@
 package ru.bookio
 
-import io.ktor.client.HttpClient
+import io.ktor.client.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.server.testing.testApplication
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneOffset
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import io.ktor.server.testing.*
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import kotlin.test.*
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
@@ -35,6 +23,13 @@ import ru.bookio.infrastructure.database.DatabaseConnection
 import ru.bookio.infrastructure.database.PostgresAuthRepository
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.*
 
 class StudentApprovalPostgresTest : PostgresIntegrationTest() {
     private val now = Instant.parse("2026-01-01T12:00:00Z")

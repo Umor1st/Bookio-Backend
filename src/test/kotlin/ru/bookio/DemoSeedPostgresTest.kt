@@ -1,9 +1,9 @@
 package ru.bookio
 
+import ru.bookio.bootstrap.runDemoSeed
 import java.sql.DriverManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import ru.bookio.bootstrap.runDemoSeed
 
 class DemoSeedPostgresTest : PostgresIntegrationTest() {
     @Test

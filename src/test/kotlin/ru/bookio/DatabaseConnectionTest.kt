@@ -1,19 +1,24 @@
 package ru.bookio
 
-import kotlin.test.*
 import kotlinx.coroutines.runBlocking
-import java.time.Clock
-import java.util.concurrent.Executors
-import java.util.concurrent.CountDownLatch
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import ru.bookio.application.auth.AuthService
-import ru.bookio.domain.model.Registration
-import ru.bookio.domain.model.AccountStatus
-import ru.bookio.domain.model.Role
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
-import ru.bookio.infrastructure.security.*
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
-import ru.bookio.infrastructure.database.*
+import ru.bookio.domain.model.AccountStatus
+import ru.bookio.domain.model.Registration
+import ru.bookio.domain.model.Role
+import ru.bookio.infrastructure.database.DatabaseConnection
+import ru.bookio.infrastructure.database.PostgresAuthRepository
+import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import ru.bookio.infrastructure.security.SecureTokens
+import java.time.Clock
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 
 class DatabaseConnectionTest : PostgresIntegrationTest() {
     @Test fun connectsToPostgresAndRunsRealMigrations() = runBlocking {

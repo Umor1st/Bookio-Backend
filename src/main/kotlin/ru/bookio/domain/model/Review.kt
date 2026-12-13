@@ -3,7 +3,7 @@ package ru.bookio.domain.model
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
-import java.util.UUID
+import java.util.*
 
 data class Review(
     val id: UUID,

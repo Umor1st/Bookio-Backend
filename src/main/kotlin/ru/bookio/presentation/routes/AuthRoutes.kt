@@ -2,14 +2,17 @@ package ru.bookio.presentation.routes
 
 import io.ktor.http.*
 import io.ktor.server.application.*
-import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.DeleteOwnAccount
-import ru.bookio.domain.error.*
-import ru.bookio.presentation.dto.*
-import ru.bookio.presentation.mapper.*
+import ru.bookio.domain.error.AuthError
+import ru.bookio.domain.error.AuthErrorCode
+import ru.bookio.presentation.dto.DeleteOwnAccountRequest
+import ru.bookio.presentation.dto.LoginRequest
+import ru.bookio.presentation.dto.RegisterRequest
+import ru.bookio.presentation.mapper.toDomain
+import ru.bookio.presentation.mapper.toDto
 
 private fun ApplicationCall.authClientAddress(trustedProxyAddress: String?): String {
     val peer = request.local.remoteAddress

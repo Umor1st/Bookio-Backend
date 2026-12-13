@@ -2,11 +2,9 @@ package ru.bookio.bootstrap
 
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.netty.Netty
+import io.ktor.server.engine.*
+import io.ktor.server.netty.*
 import io.ktor.server.plugins.contentnegotiation.*
-import java.time.Clock
-import kotlin.system.exitProcess
 import kotlinx.serialization.json.Json
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.DeleteOwnAccount
@@ -18,10 +16,13 @@ import ru.bookio.application.reviews.ReviewService
 import ru.bookio.application.students.StudentService
 import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.scheduler.startReservationTransitions
-import ru.bookio.infrastructure.security.*
+import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import ru.bookio.infrastructure.security.SecureTokens
 import ru.bookio.infrastructure.storage.FileBookCoverStorage
 import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
 import ru.bookio.presentation.routes.*
+import java.time.Clock
+import kotlin.system.exitProcess
 
 fun Application.configureServer(
     auth: AuthService,

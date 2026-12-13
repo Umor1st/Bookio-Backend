@@ -1,11 +1,10 @@
 package ru.bookio.presentation.routes
 
 import io.ktor.http.*
-import io.ktor.server.application.ApplicationCall
-import io.ktor.server.plugins.UnsupportedMediaTypeException
+import io.ktor.server.application.*
+import io.ktor.server.plugins.*
 import io.ktor.server.request.*
-import io.ktor.utils.io.readBuffer
-import java.util.UUID
+import io.ktor.utils.io.*
 import kotlinx.io.readString
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -13,6 +12,7 @@ import kotlinx.serialization.json.JsonObject
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.model.CatalogPageRequest
+import java.util.*
 
 private val bearerPattern = Regex("(?i)^Bearer ([A-Za-z0-9_-]{43})$")
 

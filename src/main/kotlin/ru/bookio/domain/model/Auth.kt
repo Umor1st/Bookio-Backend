@@ -1,7 +1,7 @@
 package ru.bookio.domain.model
 
 import java.time.Instant
-import java.util.UUID
+import java.util.*
 
 enum class Role { STUDENT, LIBRARIAN }
 enum class AccountStatus { PENDING, ACTIVE, REJECTED }

@@ -1,32 +1,19 @@
 package ru.bookio
 
-import io.ktor.client.HttpClient
-import io.ktor.client.request.forms.ChannelProvider
-import io.ktor.client.request.forms.MultiPartFormDataContent
-import io.ktor.client.request.forms.formData
+import io.ktor.client.*
 import io.ktor.client.request.*
+import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.server.testing.testApplication
-import io.ktor.utils.io.ByteReadChannel
-import java.awt.image.BufferedImage
-import java.io.ByteArrayOutputStream
-import java.net.URI
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneOffset
-import java.util.UUID
-import javax.imageio.ImageIO
+import io.ktor.server.testing.*
+import io.ktor.utils.io.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import kotlin.test.*
-import org.junit.jupiter.api.io.TempDir
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.junit.jupiter.api.io.TempDir
 import ru.bookio.application.auth.AuthService
 import ru.bookio.application.auth.CreateLibrarian
 import ru.bookio.application.auth.CreateLibrarianResult
@@ -44,6 +31,17 @@ import ru.bookio.infrastructure.security.BCryptPasswordHasher
 import ru.bookio.infrastructure.security.SecureTokens
 import ru.bookio.infrastructure.storage.FileBookCoverStorage
 import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.*
+import javax.imageio.ImageIO
+import kotlin.test.*
 
 class BookCatalogPostgresTest : PostgresIntegrationTest() {
     @TempDir
@@ -132,7 +130,6 @@ class BookCatalogPostgresTest : PostgresIntegrationTest() {
             val fantasy = byName.last().text("id")
             val filtersUrl = "$books?genreId=$detective&genreId=$fantasy&genreId=${UUID.randomUUID()}&limit=1"
             val sorted = listOf(id, otherId).sorted()
-            // При равном рейтинге сортировки должны дать разный порядок, поэтому большему UUID даём более позднюю дату.
             transaction(db.database) {
                 exec("UPDATE books SET created_at = created_at + interval '1 second' WHERE id = '${sorted.last()}'")
             }
@@ -312,7 +309,7 @@ class BookCatalogPostgresTest : PostgresIntegrationTest() {
             }
             val id = client.create(librarian, bookInput()).json(HttpStatusCode.Created).text("id")
             val path = "$books/$id"
-            val png = image("png", 2000, 1500)
+            val png = image("png", 2_000, 1_500)
             val jpeg = image("jpeg", 20, 30)
 
             client.uploadCover("$path/cover", null, png).error(HttpStatusCode.Unauthorized, "INVALID_SESSION")
@@ -333,7 +330,7 @@ class BookCatalogPostgresTest : PostgresIntegrationTest() {
             assertEquals(firstUrl, client.read(books, student.token).json(HttpStatusCode.OK).items().single().text("coverUrl"))
             val firstBytes = client.get(firstPath).webp()
             val decoded = ImageIO.read(firstBytes.inputStream())
-            assertEquals(1200, decoded.width)
+            assertEquals(1_200, decoded.width)
             assertEquals(900, decoded.height)
 
             assertEquals(HttpStatusCode.NoContent, client.uploadCover("$path/cover", librarian, jpeg).status)
@@ -370,10 +367,9 @@ class BookCatalogPostgresTest : PostgresIntegrationTest() {
                 }))
             }
             streamed.error(HttpStatusCode.PayloadTooLarge, "PAYLOAD_TOO_LARGE")
-            client.uploadCover("$path/cover", librarian, image("png", 5001, 4000))
+            client.uploadCover("$path/cover", librarian, image("png", 5_001, 4_000))
                 .error(HttpStatusCode.BadRequest, "INVALID_IMAGE")
 
-            // Имитируем сбой записи ссылки в БД после успешного кодирования и сохранения файла.
             transaction(db.database) {
                 exec("ALTER TABLE books ADD CONSTRAINT reject_cover_replacement CHECK (cover_path = '$thirdKey')")
             }

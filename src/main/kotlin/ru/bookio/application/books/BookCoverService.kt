@@ -1,16 +1,16 @@
 package ru.bookio.application.books
 
-import java.time.Clock
-import java.time.Instant
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ru.bookio.domain.error.BookNotFound
 import ru.bookio.domain.repository.BookRepository
+import java.time.Clock
+import java.time.Instant
+import java.util.*
 
 internal const val MAX_COVER_BYTES = 2 * 1024 * 1024
 internal const val MAX_COVER_PIXELS = 20_000_000L
-internal const val MAX_COVER_SIDE = 1200
+internal const val MAX_COVER_SIDE = 1_200
 
 internal enum class CoverErrorCode { INVALID_IMAGE, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, COVER_NOT_FOUND }
 internal class CoverError(val code: CoverErrorCode, cause: Throwable? = null) : RuntimeException(cause)
@@ -60,7 +60,6 @@ class BookCoverService(
                 }
             } catch (failure: Exception) {
                 try {
-                    // При обрыве связи во время фиксации транзакции ссылка на новый файл могла сохраниться.
                     if (!books.transaction(readOnly = true) { books.hasCover(key) }) storage.delete(key)
                 } catch (cleanup: Exception) {
                     failure.addSuppressed(cleanup)

@@ -1,5 +1,7 @@
 package ru.bookio.infrastructure.storage
 
+import org.slf4j.LoggerFactory
+import ru.bookio.application.books.BookCoverStorage
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -7,9 +9,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
-import java.util.UUID
-import org.slf4j.LoggerFactory
-import ru.bookio.application.books.BookCoverStorage
+import java.util.*
 
 internal class FileBookCoverStorage(path: Path) : BookCoverStorage {
     private val root = Files.createDirectories(path.toAbsolutePath().normalize())

@@ -1,9 +1,5 @@
 package ru.bookio.application.reservations
 
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -20,6 +16,10 @@ import ru.bookio.domain.repository.ActiveReservationWriteConflict
 import ru.bookio.domain.repository.BookRepository
 import ru.bookio.domain.repository.ReservationRepository
 import ru.bookio.domain.repository.StudentRepository
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.util.*
 
 class ReservationService(
     private val books: BookRepository,
@@ -42,7 +42,6 @@ class ReservationService(
                 if (!books.lock(bookId)) return@transaction
                 ensureActive()
                 val now = clock.instant()
-                // Пока ожидали блокировку книги, статус или срок заявки мог измениться. Обе операции проверяют их заново.
                 books.expirePickupReservations(bookId, now)
                 reservations.markOverdueLoans(bookId, now)
             }
@@ -144,7 +143,6 @@ class ReservationService(
         studentId: UUID? = null,
         transition: (Reservation, Instant) -> Reservation,
     ): ReservationView = withContext(dispatcher) {
-        // Состояние заявки проверяем под блокировкой книги. При отмене учеником сначала блокируем его запись.
         bookWrite.run(resolveBookId = {
             if (studentId != null) students.requireActiveForUpdate(studentId, clock.instant())
             reservations.findBookId(id, studentId) ?: throw ReservationError(RESERVATION_NOT_FOUND)

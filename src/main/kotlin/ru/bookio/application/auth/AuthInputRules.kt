@@ -1,8 +1,8 @@
 package ru.bookio.application.auth
 
-import java.util.Locale
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
+import java.util.*
 
 internal object AuthInputRules {
     private val loginPattern = Regex("[a-zA-Z0-9._-]{3,32}")

@@ -1,7 +1,5 @@
 package ru.bookio
 
-import java.sql.DriverManager
-import java.util.UUID
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.extension.ExtensionContext
@@ -9,6 +7,8 @@ import org.junit.jupiter.api.extension.ParameterContext
 import org.junit.jupiter.api.extension.ParameterResolver
 import org.testcontainers.postgresql.PostgreSQLContainer
 import ru.bookio.infrastructure.database.DatabaseConfig
+import java.sql.DriverManager
+import java.util.*
 
 @ExtendWith(PostgresDatabaseExtension::class)
 abstract class PostgresIntegrationTest {

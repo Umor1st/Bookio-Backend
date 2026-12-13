@@ -1,7 +1,7 @@
 package ru.bookio.domain.repository
 
 import java.time.Instant
-import java.util.UUID
+import java.util.*
 
 interface AccountDeletionRepository : AuthRepository {
     fun lockSession(hash: String)

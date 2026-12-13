@@ -1,7 +1,5 @@
 package ru.bookio.bootstrap
 
-import java.io.Console
-import java.time.Clock
 import ru.bookio.application.auth.AuthInputRules
 import ru.bookio.application.students.MiddleNameChange
 import ru.bookio.application.students.StudentPatch
@@ -9,13 +7,10 @@ import ru.bookio.application.students.UpdateStudentAccount
 import ru.bookio.application.students.UpdateStudentAccountResult
 import ru.bookio.domain.model.AccountStatus
 import ru.bookio.domain.model.User
-import ru.bookio.infrastructure.database.DatabaseConnection
-import ru.bookio.infrastructure.database.PostgresAuthRepository
-import ru.bookio.infrastructure.database.PostgresBookRepository
-import ru.bookio.infrastructure.database.PostgresFavoriteRepository
-import ru.bookio.infrastructure.database.PostgresReservationRepository
-import ru.bookio.infrastructure.database.PostgresReviewRepository
+import ru.bookio.infrastructure.database.*
 import ru.bookio.infrastructure.security.BCryptPasswordHasher
+import java.io.Console
+import java.time.Clock
 
 internal fun runUpdateStudent(env: Map<String, String>): Int = withDatabaseConsole(
     "update-student", env,

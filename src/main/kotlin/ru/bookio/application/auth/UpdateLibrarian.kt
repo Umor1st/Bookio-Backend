@@ -1,10 +1,10 @@
 package ru.bookio.application.auth
 
-import java.time.Clock
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.domain.repository.LibrarianRepository
 import ru.bookio.domain.service.PasswordHasher
+import java.time.Clock
 
 enum class UpdateLibrarianResult {
     UPDATED,

@@ -1,20 +1,23 @@
 package ru.bookio.infrastructure.database
 
-import java.math.BigDecimal
-import java.time.Instant
-import java.time.ZoneOffset
-import java.util.UUID
-import kotlin.uuid.Uuid
-import kotlin.uuid.toJavaUuid
-import kotlin.uuid.toKotlinUuid
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.javatime.timestampWithTimeZone
-import org.jetbrains.exposed.v1.jdbc.*
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.update
 import ru.bookio.domain.model.BookRating
 import ru.bookio.domain.model.CatalogPage
 import ru.bookio.domain.model.CatalogPageRequest
 import ru.bookio.domain.model.Review
 import ru.bookio.domain.repository.ReviewRepository
+import java.math.BigDecimal
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.*
+import kotlin.uuid.Uuid
+import kotlin.uuid.toJavaUuid
+import kotlin.uuid.toKotlinUuid
 
 internal object Reviews : Table("reviews") {
     val id = uuid("id")
@@ -36,7 +39,6 @@ internal fun loadBookRatings(bookIds: List<Uuid>): Map<Uuid, BookRating> =
         .associate { it[Reviews.bookId] to BookRating(checkNotNull(it[ratingSum]), it[reviewCount]) }
 
 internal fun bookRatingOrderKey(bookId: Column<Uuid>): Expression<BigDecimal?> {
-    // Сорока знаков после запятой достаточно, чтобы разные отношения сумм к числу оценок (Long) не слились при сортировке.
     val decimal = DecimalColumnType(60, 40)
     val average = ratingSum.castTo(decimal) / reviewCount.castTo(decimal)
     val rating = Reviews.select(average).where { Reviews.bookId eq bookId }.groupBy(Reviews.bookId)

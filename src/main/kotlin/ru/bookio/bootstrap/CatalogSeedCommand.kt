@@ -1,14 +1,7 @@
 package ru.bookio.bootstrap
 
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Clock
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.*
 import ru.bookio.application.books.BookCoverService
 import ru.bookio.application.books.MAX_COVER_BYTES
 import ru.bookio.application.books.normalized
@@ -18,6 +11,9 @@ import ru.bookio.infrastructure.database.PostgresBookRepository
 import ru.bookio.infrastructure.storage.FileBookCoverStorage
 import ru.bookio.infrastructure.storage.WebpBookCoverEncoder
 import ru.bookio.presentation.mapper.toBookFields
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Clock
 
 internal data class AstCatalogEntry(val isbn: String, val book: BookFields, val coverFile: String)
 

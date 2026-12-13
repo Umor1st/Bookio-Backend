@@ -1,10 +1,10 @@
 package ru.bookio.bootstrap
 
-import java.io.Console
-import java.io.IOError
 import ru.bookio.domain.error.AuthError
 import ru.bookio.domain.error.AuthErrorCode
 import ru.bookio.infrastructure.database.DatabaseConfig
+import java.io.Console
+import java.io.IOError
 
 internal const val CREDENTIAL_RULES = "Логин должен содержать 3–32 символа (A–Z, a–z, 0–9, ., _, -), " +
     "пароль — 8–64 печатных символа ASCII без пробелов."
